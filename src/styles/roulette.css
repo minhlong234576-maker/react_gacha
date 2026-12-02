@@ -1,0 +1,591 @@
+/* =============================================================================
+   ROULETTE — "VOXEL VAULT"
+   Ghi de tren style.css + voxel.css. Vong quay giu nguyen hanh thuc chay
+   (roulette.js) — chi doi cach trong.
+   ========================================================================== */
+
+.roulette-container {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 16px 20px 48px;
+}
+
+/* ---------- TOP BAR & HISTORY ---------- */
+
+.roulette-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+.roulette-title-wrap h1 {
+  margin: 2px 0 0;
+  font-size: clamp(24px, 3vw, 34px);
+  font-weight: 400;
+  letter-spacing: 0;
+}
+
+/* Dải lich su: khung slot vuot soc, khong bo tron. */
+.history-strip-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: hsl(var(--surface-raised));
+  padding: 8px 14px;
+  border: 2px solid hsl(var(--border-strong));
+  box-shadow: inset 2px 2px 0 var(--bevel-light), inset -2px -2px 0 var(--bevel-dark);
+}
+.history-label {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: hsl(var(--text-muted));
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+.history-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  max-width: 480px;
+  scrollbar-width: none;
+}
+.history-strip::-webkit-scrollbar { display: none; }
+.hist-badge {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid transparent;
+  transition: transform 0.15s ease;
+}
+.hist-badge:hover { transform: scale(1.12); }
+.hist-badge img { width: 24px; height: 24px; object-fit: contain; }
+.hist-badge.hist-village {
+  background: hsl(var(--positive) / 0.16);
+  border-color: hsl(var(--positive));
+}
+.hist-badge.hist-pillager {
+  background: hsl(var(--negative) / 0.16);
+  border-color: hsl(var(--negative));
+}
+.hist-badge.hist-steve {
+  background: hsl(var(--accent) / 0.2);
+  border-color: hsl(var(--accent));
+  box-shadow: 0 0 10px hsl(var(--accent) / 0.45);
+}
+
+/* ---------- KHUNG PANEL VÒNG QUAY ---------- */
+
+.roulette-wheel-card {
+  padding: 18px;
+  margin-bottom: 22px;
+  background: hsl(var(--surface-raised));
+  border: 2px solid hsl(var(--border-strong));
+  border-radius: 0;
+  box-shadow: inset 2px 2px 0 var(--bevel-light), inset -2px -2px 0 var(--bevel-dark), var(--card-shadow);
+}
+
+.wheel-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.status-left { display: flex; align-items: center; gap: 10px; }
+.round-indicator { font-size: 13px; color: hsl(var(--text-muted)); font-weight: 600; }
+.round-indicator strong { color: hsl(var(--text-primary)); }
+
+/* Badge trang thai: nhat mau vuot soc, chu in hoa. */
+.state-badge {
+  font-size: 10.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  padding: 4px 10px;
+  border: 2px solid currentColor;
+  letter-spacing: 0.08em;
+}
+.badge-betting {
+  background: hsl(var(--positive) / 0.16);
+  color: hsl(var(--positive));
+}
+.badge-rolling {
+  background: hsl(var(--accent) / 0.18);
+  /* Nen nhat -> can chu TOI dat WCAG AA; nen toi -> neon sang. */
+  color: hsl(var(--accent-text));
+}
+html.dark .badge-rolling { color: hsl(var(--accent)); }
+.badge-settled {
+  background: hsl(var(--warning) / 0.18);
+  color: hsl(var(--warning));
+}
+
+.status-center { text-align: center; }
+.timer-countdown {
+  font-size: 26px;
+  font-weight: 400;
+  font-family: var(--font-display);
+  color: hsl(var(--accent-text));
+  font-variant-numeric: tabular-nums;
+}
+html.dark .timer-countdown { color: hsl(var(--accent)); }
+
+.status-right .fair-hash {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: hsl(var(--text-faint));
+  cursor: help;
+}
+
+/* ---------- THANH TIẾN ĐỘ ---------- */
+
+.progress-track {
+  width: 100%;
+  height: 8px;
+  background: hsl(var(--surface-sunken));
+  border: 2px solid hsl(var(--border-subtle));
+  border-radius: 0;
+  overflow: hidden;
+  margin-bottom: 16px;
+  box-shadow: inset 1px 1px 0 hsl(0 0% 0% / 0.15);
+}
+.progress-fill {
+  height: 100%;
+  width: 100%;
+  background: hsl(var(--positive));
+  /* KHONG transition `width`: so dem do bang requestAnimationFrame (60fps),
+   * them transition se lam thanh lech ~150ms sau con so. */
+  transition: background-color 0.2s ease;
+}
+
+/* ---------- VIEWPORT DẢI QUAY ---------- */
+
+.roulette-viewport {
+  position: relative;
+  width: 100%;
+  height: 130px;
+  overflow: hidden;
+  background: hsl(var(--surface-sunken));
+  border: 2px solid hsl(var(--border-strong));
+  border-radius: 0;
+  box-shadow: inset 2px 2px 0 hsl(0 0% 0% / 0.18);
+  display: flex;
+  align-items: center;
+}
+
+/* Kim chỉ trung tâm: vang kim, goc vuong. */
+.roulette-pointer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 4px;
+  transform: translateX(-50%);
+  background: hsl(var(--mc-gold));
+  z-index: 30;
+  box-shadow: 0 0 14px hsl(var(--mc-gold) / 0.9);
+  pointer-events: none;
+}
+.roulette-pointer::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  border-left: 9px solid transparent;
+  border-right: 9px solid transparent;
+  border-top: 13px solid hsl(var(--mc-gold));
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.35));
+}
+.roulette-pointer::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  border-left: 9px solid transparent;
+  border-right: 9px solid transparent;
+  border-bottom: 13px solid hsl(var(--mc-gold));
+  filter: drop-shadow(0 -2px 4px rgba(0, 0, 0, 0.35));
+}
+
+/* ---------- DẢI BĂNG CUỘN ---------- */
+
+.roulette-track {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  position: absolute;
+  left: 0;
+  top: 13px;
+  height: 104px;
+  white-space: nowrap !important;
+  will-change: transform;
+}
+
+/* ---------- Ô THẺ COINFLIP ---------- */
+
+.roulette-card {
+  display: inline-flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex: 0 0 86px !important;
+  width: 86px !important;
+  height: 102px !important;
+  margin: 0 5px !important;
+  background: hsl(var(--surface-raised));
+  border-radius: 0;
+  border: 2px solid hsl(var(--border-strong));
+  border-bottom-width: 4px;
+  box-sizing: border-box;
+  box-shadow: inset 2px 2px 0 var(--bevel-light), inset -2px -2px 0 var(--bevel-dark);
+  user-select: none;
+  transition: transform 0.25s ease, box-shadow 0.25s ease;
+}
+.roulette-card .card-icon img {
+  width: 46px;
+  height: 46px;
+  object-fit: contain;
+  pointer-events: none;
+}
+.roulette-card .card-mult {
+  font-size: 13px;
+  font-weight: 800;
+  margin-top: 4px;
+  font-family: var(--font-mono);
+}
+/* Mau CHU cua so "2x" / "14x".
+ *
+ * Khong hardcode trong HTML (chi 1 mau cho ca 2 theme): mau inline cua
+ * `slot.color` la Tailwind-500 -> chi 2.3:1 tren nen sang, 2.6:1 tren nen
+ * toi. Dung token theo `data-side` de CSS chon dung bien cho theme hien tai.
+ */
+.roulette-card .card-mult[data-side="village"] { color: var(--bet-village-text); }
+.roulette-card .card-mult[data-side="pillager"] { color: var(--bet-pillager-text); }
+.roulette-card .card-mult[data-side="steve"] { color: var(--bet-steve-text); }
+.roulette-card.winner-highlight {
+  border-color: hsl(var(--mc-gold)) !important;
+  border-bottom-color: hsl(var(--mc-gold)) !important;
+  transform: scale(1.08);
+  box-shadow: 0 0 22px hsl(var(--mc-gold) / 0.7);
+  z-index: 10;
+}
+.roulette-card.winner-highlight .card-icon {
+  animation: winner-bounce 0.7s var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)) both;
+}
+@keyframes winner-bounce {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.22) rotate(-6deg); }
+  100% { transform: scale(1) rotate(0); }
+}
+
+/* Vong dang quay: kim chi nhip tho + badge nhay. */
+.roulette-viewport.is-rolling .roulette-pointer {
+  animation: pointer-pulse 0.9s ease-in-out infinite;
+}
+@keyframes pointer-pulse {
+  0%, 100% { box-shadow: 0 0 10px hsl(var(--mc-gold) / 0.7); }
+  50% { box-shadow: 0 0 22px hsl(var(--mc-gold) / 1), 0 0 34px hsl(var(--mc-gold) / 0.5); }
+}
+.state-badge.badge-rolling { animation: badge-blink 1.2s ease-in-out infinite; }
+@keyframes badge-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+.roulette-col.has-bets { border-color: hsl(var(--border-strong)); }
+.roulette-col.is-settled-winner {
+  animation: col-win 1s var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)) both;
+}
+@keyframes col-win {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.015); }
+  100% { transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bet-row,
+  .roulette-card.winner-highlight .card-icon,
+  .state-badge.badge-rolling,
+  .roulette-viewport.is-rolling .roulette-pointer,
+  .roulette-col.is-settled-winner { animation: none; }
+}
+
+/* ---------- BẢNG ĐIỀU KHIỂN CƯỢC ---------- */
+
+.bet-controls-panel {
+  padding: 16px 18px;
+  margin-bottom: 22px;
+  background: hsl(var(--surface-raised));
+  border: 2px solid hsl(var(--border-strong));
+  border-radius: 0;
+  box-shadow: inset 2px 2px 0 var(--bevel-light), inset -2px -2px 0 var(--bevel-dark), var(--card-shadow);
+}
+.bet-input-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.bet-input-wrap {
+  display: flex;
+  align-items: center;
+  background: hsl(var(--surface-sunken));
+  border: 2px solid hsl(var(--border-strong));
+  border-radius: 0;
+  padding: 6px 12px;
+  flex: 1;
+  min-width: 180px;
+  box-shadow: inset 2px 2px 0 hsl(0 0% 0% / 0.14);
+}
+.bet-input-wrap:focus-within {
+  border-color: hsl(var(--accent));
+  outline: 3px solid hsl(var(--accent));
+  outline-offset: 2px;
+}
+.input-icon { font-size: 17px; margin-right: 8px; }
+.bet-input-wrap input {
+  background: transparent;
+  border: none;
+  outline: none;
+  color: hsl(var(--text-primary));
+  font-size: 16px;
+  font-weight: 700;
+  width: 100%;
+  font-family: var(--font-mono);
+}
+
+.quick-chips,
+.quick-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.chip-btn,
+.action-btn {
+  background: hsl(var(--surface-overlay));
+  border: 2px solid hsl(var(--border-strong));
+  color: hsl(var(--text-primary));
+  font-size: 12px;
+  font-weight: 800;
+  padding: 8px 13px;
+  border-radius: 0;
+  cursor: pointer;
+  box-shadow: 0 2px 0 hsl(var(--border-strong));
+  transition: filter 0.12s ease, translate 0.1s var(--ease-out), box-shadow 0.1s ease;
+}
+.chip-btn:hover,
+.action-btn:hover {
+  background: hsl(var(--surface-hover));
+  border-color: hsl(var(--accent));
+  filter: brightness(1.03);
+  translate: 0 -1px;
+}
+.chip-btn:active,
+.action-btn:active {
+  translate: 0 2px;
+  box-shadow: 0 0 0 hsl(var(--accent));
+}
+
+/* ---------- 3 CỘT CƯỢC ---------- */
+
+.roulette-columns-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 16px;
+  align-items: start;
+  margin-bottom: 30px;
+}
+@media (max-width: 860px) {
+  .roulette-columns-grid { grid-template-columns: 1fr; }
+}
+
+.roulette-col {
+  background: hsl(var(--surface-raised));
+  border: 2px solid hsl(var(--border-strong));
+  border-radius: 0;
+  padding: 15px;
+  display: flex;
+  flex-direction: column;
+  box-shadow: inset 2px 2px 0 var(--bevel-light), inset -2px -2px 0 var(--bevel-dark), var(--card-shadow);
+  transition: border-color 0.2s ease;
+}
+
+/* ---------- NÚT CƯỢC ---------- */
+
+.bet-btn {
+  width: 100%;
+  padding: 13px 16px;
+  border-radius: 0;
+  border: 2px solid transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  cursor: pointer;
+  transition: filter 0.14s ease, translate 0.12s var(--ease-out), box-shadow 0.12s ease;
+  margin-bottom: 14px;
+  font-family: inherit;
+  box-shadow: 0 3px 0 hsl(0 0% 0% / 0.28);
+}
+.bet-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  filter: grayscale(0.35);
+}
+.bet-btn .btn-icon-wrap img {
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+}
+.bet-btn .btn-info {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+}
+.bet-btn .side-name {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+.bet-btn .side-mult {
+  font-size: 18px;
+  font-weight: 900;
+  font-family: var(--font-display);
+}
+
+/* Mau rieng cho 3 nut cuoc: nen nhat, khi hover nen dat + chu trang. */
+.btn-village {
+  background: hsl(var(--positive) / 0.16);
+  border-color: hsl(var(--positive));
+  color: hsl(var(--positive));
+}
+html.dark .btn-village { color: hsl(var(--positive)); }
+.btn-village:hover:not(:disabled) {
+  background: hsl(var(--positive));
+  color: hsl(var(--text-invert));
+  filter: brightness(1.08);
+  translate: 0 -2px;
+  box-shadow: 0 5px 0 hsl(var(--positive) / 0.55);
+}
+
+.btn-pillager {
+  background: hsl(var(--negative) / 0.16);
+  border-color: hsl(var(--negative));
+  color: hsl(var(--negative));
+}
+/* Nen toi: `--negative` dat 4.04:1 -> chu "PILLAGER" / "ĂN 2X" (nho) khong
+ * dat AA. Neon sang hon giup doc duoc. */
+html.dark .btn-pillager { color: hsl(4 82% 66%); }
+html.dark .btn-village { color: hsl(152 62% 52%); }
+html.dark .btn-steve { color: hsl(187 82% 62%); }
+.btn-pillager:hover:not(:disabled) {
+  background: hsl(var(--negative));
+  color: hsl(var(--text-invert));
+  filter: brightness(1.08);
+  translate: 0 -2px;
+  box-shadow: 0 5px 0 hsl(var(--negative) / 0.55);
+}
+
+.btn-steve {
+  background: hsl(var(--accent) / 0.18);
+  border-color: hsl(var(--accent));
+  color: hsl(var(--info));
+  box-shadow: 0 3px 0 hsl(var(--accent) / 0.5), 0 0 14px hsl(var(--accent) / 0.25);
+}
+html.dark .btn-steve { color: hsl(var(--accent)); }
+.btn-steve:hover:not(:disabled) {
+  background: hsl(var(--accent));
+  color: hsl(var(--text-invert));
+  filter: brightness(1.08);
+  translate: 0 -2px;
+  box-shadow: 0 5px 0 hsl(var(--accent-strong) / 0.7);
+}
+
+.col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 10px;
+  border-bottom: 2px solid hsl(var(--border-subtle));
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: hsl(var(--text-muted));
+}
+.col-head strong { color: hsl(var(--text-primary)); font-size: 14px; }
+
+.bets-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 380px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding-right: 4px;
+  overscroll-behavior: contain;
+}
+.bet-empty-hint {
+  text-align: center;
+  padding: 24px 0;
+  color: hsl(var(--text-faint));
+  font-size: 13px;
+}
+.bet-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  background: hsl(var(--surface-overlay));
+  border: 2px solid hsl(var(--border-subtle));
+  border-radius: 0;
+  font-size: 13px;
+  transition: border-color 0.15s ease;
+  animation: bet-row-in 0.3s var(--ease-out, ease-out) both;
+}
+@keyframes bet-row-in {
+  from { opacity: 0; transform: translateY(-6px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+.bet-row .player-name {
+  font-weight: 600;
+  color: hsl(var(--text-primary));
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.bet-row .bot-tag {
+  font-size: 9px;
+  font-weight: 800;
+  padding: 2px 5px;
+  background: hsl(var(--surface-base));
+  border: 1px solid hsl(var(--border-subtle));
+  color: hsl(var(--text-muted));
+}
+.bet-row .bet-val {
+  font-weight: 700;
+  color: hsl(var(--accent-text));
+  font-variant-numeric: tabular-nums;
+}
+html.dark .bet-row .bet-val { color: hsl(var(--accent)); }
+.bet-row.is-me {
+  background: hsl(var(--mc-gold) / 0.14);
+  border-color: hsl(var(--mc-gold));
+}
+.bet-row.is-me .player-name {
+  color: hsl(var(--accent-text, var(--accent)));
+  font-weight: 800;
+}
+html.dark .bet-row.is-me .player-name { color: hsl(var(--mc-gold)); }
