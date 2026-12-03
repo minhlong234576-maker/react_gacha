@@ -118,9 +118,8 @@ export function SiteHeader() {
           </Link>
 
           <Link
-            className={`nav-link ${isLocked ? "is-locked" : ""} ${location.pathname === "/memories" ? "on" : ""}`}
-            to={featureHref("/memories")}
-            title={isLocked ? "Cần đăng nhập để dùng" : undefined}
+            className={`nav-link ${location.pathname === "/memories" ? "on" : ""}`}
+            to="/memories"
           >
             Kỷ niệm
           </Link>

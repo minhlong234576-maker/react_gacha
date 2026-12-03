@@ -8,6 +8,7 @@ import "./styles/chatbot.css";
 import "./styles/landing.css";
 import "./styles/app.css";
 import "./styles/motion-upgrade.css";
+import "./styles/memories.css";
 import { App } from "./App";
 
 createRoot(document.getElementById("root")!).render(

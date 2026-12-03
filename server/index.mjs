@@ -1,15 +1,20 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import http from "node:http";
+import path from "node:path";
 import {
   ApiError,
   DB_PATH,
   addItemToCaseTx,
   claimBonusTx,
+  createMemoryEntry,
+  deleteMemoryEntry,
   getAdminAuditLogs,
   getCases,
   getDrops,
   getPlayerState,
   listAllPlayers,
+  listMemories,
   logAdminAction,
   openCaseTx,
   playBattleTx,
@@ -18,6 +23,7 @@ import {
   sellInventoryTx,
   spinRouletteTx,
   syncPlayerFromRemote,
+  toggleMemoryLike,
   updateCasePriceTx,
   upgradeItemsTx,
   withdrawInventoryTx,
@@ -39,6 +45,219 @@ const SESSION_SECRET =
   process.env.JV_SESSION_SECRET ||
   crypto.createHash("sha256").update(process.env.PIKAMC_API_KEY || "jv_dev_secret").digest("hex");
 const COOKIE_NAME = "jv_session";
+const UPLOAD_DIR = path.resolve(path.dirname(DB_PATH), "uploads", "memories");
+const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB for photos & videos
+
+const MEDIA_EXT_MIME = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".avif": "image/avif",
+  ".bmp": "image/bmp",
+  ".ico": "image/x-icon",
+  ".svg": "image/svg+xml",
+  ".heic": "image/heic",
+  ".heif": "image/heif",
+  ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+  ".ogv": "video/ogg",
+  ".ogg": "video/ogg",
+  ".mkv": "video/x-matroska",
+  ".avi": "video/x-msvideo",
+  ".3gp": "video/3gpp",
+};
+
+const MIME_DEFAULT_EXT = {
+  "image/png": ".png",
+  "image/jpeg": ".jpg",
+  "image/webp": ".webp",
+  "image/gif": ".gif",
+  "image/avif": ".avif",
+  "image/bmp": ".bmp",
+  "image/svg+xml": ".svg",
+  "image/heic": ".heic",
+  "video/mp4": ".mp4",
+  "video/webm": ".webm",
+  "video/quicktime": ".mov",
+  "video/ogg": ".ogv",
+  "video/x-matroska": ".mkv",
+  "video/x-msvideo": ".avi",
+  "video/3gpp": ".3gp",
+};
+
+const VIDEO_EXTS = new Set([".mp4", ".m4v", ".webm", ".mov", ".ogv", ".ogg", ".mkv", ".avi", ".3gp"]);
+
+function normalizeExternalMedia(rawUrl, preferredType) {
+  const trimmed = String(rawUrl || "").trim();
+  if (trimmed.startsWith("/api/memories/media/") || trimmed.startsWith("/static/")) {
+    return { mediaUrl: trimmed, mediaType: preferredType || "image" };
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new ApiError(400, "INVALID_URL", "Đường dẫn media không hợp lệ.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new ApiError(400, "INVALID_URL", "Chỉ hỗ trợ đường dẫn http hoặc https.");
+  }
+
+  // Convert YouTube watch / short / youtu.be URLs into embed URLs
+  const host = parsed.hostname.replace(/^www\./, "").toLowerCase();
+  if (host === "youtube.com" || host === "m.youtube.com" || host === "youtu.be") {
+    let vid = "";
+    if (host === "youtu.be") {
+      vid = parsed.pathname.replace(/^\/+/, "").split("/")[0];
+    } else if (parsed.pathname.startsWith("/shorts/")) {
+      vid = parsed.pathname.split("/")[2] || "";
+    } else if (parsed.pathname.startsWith("/embed/")) {
+      vid = parsed.pathname.split("/")[2] || "";
+    } else {
+      vid = parsed.searchParams.get("v") || "";
+    }
+    if (vid && /^[a-zA-Z0-9_-]{6,20}$/.test(vid)) {
+      return { mediaUrl: `https://www.youtube.com/embed/${vid}`, mediaType: "embed" };
+    }
+  }
+  if (host === "vimeo.com") {
+    const id = parsed.pathname.replace(/^\/+/, "").split("/")[0];
+    if (/^\d+$/.test(id)) {
+      return { mediaUrl: `https://player.vimeo.com/video/${id}`, mediaType: "embed" };
+    }
+  }
+
+  const ext = path.extname(parsed.pathname).toLowerCase();
+  if (preferredType === "video" || VIDEO_EXTS.has(ext)) {
+    return { mediaUrl: trimmed, mediaType: "video" };
+  }
+  return { mediaUrl: trimmed, mediaType: preferredType || "image" };
+}
+
+function serveMemoryMediaFile(req, res, rawName) {
+  const safeName = path.basename(decodeURIComponent(rawName || ""));
+  if (!safeName || safeName !== rawName || safeName.includes("..")) {
+    return sendJson(res, 400, { error: { code: "INVALID_PATH", message: "Tên tệp không hợp lệ." } });
+  }
+  const fullPath = path.join(UPLOAD_DIR, safeName);
+  if (!fs.existsSync(fullPath)) {
+    return sendJson(res, 404, { error: { code: "NOT_FOUND", message: "Không tìm thấy tệp media." } });
+  }
+
+  const stat = fs.statSync(fullPath);
+  const ext = path.extname(safeName).toLowerCase();
+  const contentType = MEDIA_EXT_MIME[ext] || "application/octet-stream";
+  const baseHeaders = {
+    "Content-Type": contentType,
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "public, max-age=31536000, immutable",
+    "X-Content-Type-Options": "nosniff",
+  };
+  if (ext === ".svg") {
+    baseHeaders["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'";
+  }
+
+  const range = req.headers.range;
+  if (range) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+    if (!match) {
+      res.writeHead(416, { "Content-Range": `bytes */${stat.size}` });
+      return res.end();
+    }
+    const start = match[1] ? Number(match[1]) : 0;
+    const end = match[2] ? Math.min(Number(match[2]), stat.size - 1) : stat.size - 1;
+    if (start >= stat.size || start > end) {
+      res.writeHead(416, { "Content-Range": `bytes */${stat.size}` });
+      return res.end();
+    }
+    res.writeHead(206, {
+      ...baseHeaders,
+      "Content-Range": `bytes ${start}-${end}/${stat.size}`,
+      "Content-Length": end - start + 1,
+    });
+    return fs.createReadStream(fullPath, { start, end }).pipe(res);
+  }
+
+  res.writeHead(200, { ...baseHeaders, "Content-Length": stat.size });
+  return fs.createReadStream(fullPath).pipe(res);
+}
+
+async function handleMemoryFileUpload(req) {
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  const rawContentType = String(req.headers["content-type"] || "")
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
+  const rawNameHeader = decodeURIComponent(String(req.headers["x-file-name"] || "media"));
+  const origExt = path.extname(path.basename(rawNameHeader)).toLowerCase();
+
+  let ext = origExt && MEDIA_EXT_MIME[origExt] ? origExt : MIME_DEFAULT_EXT[rawContentType] || "";
+  if (!ext) {
+    if (rawContentType.startsWith("video/")) ext = ".mp4";
+    else if (rawContentType.startsWith("image/")) ext = ".png";
+    else {
+      throw new ApiError(
+        400,
+        "UNSUPPORTED_MEDIA",
+        "Định dạng tệp chưa được hỗ trợ. Hãy chọn tệp ảnh hoặc video (PNG, JPG, WebP, GIF, AVIF, SVG, MP4, WebM, MOV, MKV...).",
+      );
+    }
+  }
+
+  const mediaType =
+    VIDEO_EXTS.has(ext) || rawContentType.startsWith("video/") ? "video" : "image";
+  const mimeType = rawContentType || MEDIA_EXT_MIME[ext] || "application/octet-stream";
+  const savedName = `mem_${Date.now()}_${crypto.randomBytes(5).toString("hex")}${ext}`;
+  const fullPath = path.join(UPLOAD_DIR, savedName);
+
+  let total = 0;
+  await new Promise((resolve, reject) => {
+    const out = fs.createWriteStream(fullPath);
+    let aborted = false;
+    req.on("data", (chunk) => {
+      if (aborted) return;
+      total += chunk.length;
+      if (total > MAX_UPLOAD_BYTES) {
+        aborted = true;
+        out.destroy();
+        fs.unlink(fullPath, () => {});
+        reject(new ApiError(413, "PAYLOAD_TOO_LARGE", "Tệp quá lớn (tối đa 100 MB)."));
+        return;
+      }
+      out.write(chunk);
+    });
+    req.on("end", () => {
+      if (!aborted) out.end();
+    });
+    req.on("error", (err) => {
+      aborted = true;
+      out.destroy();
+      fs.unlink(fullPath, () => {});
+      reject(err);
+    });
+    out.on("finish", resolve);
+    out.on("error", (err) => {
+      fs.unlink(fullPath, () => {});
+      reject(err);
+    });
+  });
+
+  if (total === 0) {
+    fs.unlink(fullPath, () => {});
+    throw new ApiError(400, "EMPTY_FILE", "Tệp tải lên rỗng.");
+  }
+
+  return {
+    fileName: savedName,
+    mediaUrl: `/api/memories/media/${encodeURIComponent(savedName)}`,
+    mediaType,
+    mimeType,
+    size: total,
+  };
+}
 
 function signSession(username) {
   const payload = Buffer.from(
@@ -185,6 +404,59 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && p === "/api/drops") {
       return sendJson(res, 200, getDrops());
+    }
+
+    if (req.method === "GET" && p === "/api/memories") {
+      const viewer = getSessionUsername(req);
+      return sendJson(res, 200, { memories: listMemories(viewer) });
+    }
+
+    if (req.method === "GET" && p.startsWith("/api/memories/media/")) {
+      const fname = p.slice("/api/memories/media/".length);
+      return serveMemoryMediaFile(req, res, fname);
+    }
+
+    if (req.method === "POST" && p === "/api/memories/upload") {
+      requireSessionUser(req);
+      const uploaded = await handleMemoryFileUpload(req);
+      return sendJson(res, 201, uploaded);
+    }
+
+    if (req.method === "POST" && p === "/api/memories") {
+      const username = requireSessionUser(req);
+      const body = await readJsonBody(req);
+      const normalized = normalizeExternalMedia(body.mediaUrl, body.mediaType);
+      const memory = createMemoryEntry({
+        author: username,
+        title: body.title,
+        caption: body.caption,
+        mediaType: normalized.mediaType,
+        mediaUrl: normalized.mediaUrl,
+        mimeType: body.mimeType || "",
+        fileName: body.fileName || "",
+        frameStyle: body.frameStyle || "royal",
+        tags: body.tags || "",
+      });
+      return sendJson(res, 201, { memory });
+    }
+
+    if (req.method === "POST" && /^\/api\/memories\/[^/]+\/like$/.test(p)) {
+      const username = requireSessionUser(req);
+      const id = decodeURIComponent(p.split("/")[3] || "");
+      const likeState = toggleMemoryLike(id, username);
+      return sendJson(res, 200, likeState);
+    }
+
+    if (req.method === "DELETE" && /^\/api\/memories\/[^/]+$/.test(p)) {
+      const username = requireSessionUser(req);
+      const id = decodeURIComponent(p.split("/")[3] || "");
+      const roleInfo = await resolvePlayerRole(username).catch(() => ({ role: "user" }));
+      const removed = deleteMemoryEntry(id, username, roleInfo.role === "admin");
+      if (removed.fileName) {
+        const targetFile = path.join(UPLOAD_DIR, path.basename(removed.fileName));
+        fs.unlink(targetFile, () => {});
+      }
+      return sendJson(res, 200, { ok: true, id: removed.id });
     }
 
     if (req.method === "GET" && p === "/api/me") {

@@ -109,9 +109,32 @@ function createConnection() {
       created_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS memories (
+      id TEXT PRIMARY KEY,
+      author TEXT NOT NULL,
+      title TEXT NOT NULL,
+      caption TEXT NOT NULL DEFAULT '',
+      media_type TEXT NOT NULL,
+      media_url TEXT NOT NULL,
+      mime_type TEXT NOT NULL DEFAULT '',
+      file_name TEXT NOT NULL DEFAULT '',
+      frame_style TEXT NOT NULL DEFAULT 'royal',
+      tags TEXT NOT NULL DEFAULT '',
+      likes_count INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS memory_likes (
+      memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+      username TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (memory_id, username)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_case_items_case ON case_items(case_id);
     CREATE INDEX IF NOT EXISTS idx_inventory_user ON inventory(username, obtained_at DESC);
     CREATE INDEX IF NOT EXISTS idx_drops_created ON drops(id DESC);
+    CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at DESC);
   `);
 
   const playerCols = new Set(db.prepare("PRAGMA table_info(players)").all().map((c) => c.name));
@@ -820,5 +843,193 @@ export function claimBonusTx(username) {
   });
 }
 
+const ALLOWED_FRAMES = new Set(["royal", "nature", "ocean", "candy", "polaroid"]);
+const ALLOWED_MEDIA_TYPES = new Set(["image", "video", "embed"]);
+
+function seedMemoriesIfEmpty() {
+  const row = db.prepare("SELECT COUNT(*) AS cnt FROM memories").get();
+  if (row.cnt > 0) return;
+  const now = Date.now();
+  const insert = db.prepare(`
+    INSERT INTO memories (id, author, title, caption, media_type, media_url, mime_type, file_name, frame_style, tags, likes_count, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  insert.run(
+    "mem_seed_trailer",
+    "JellyVale",
+    "Khoảnh khắc khai trương server JellyVale",
+    "Video kỷ niệm toàn cảnh thế giới voxel cùng anh em mở rương đầu mùa.",
+    "video",
+    "/static/media/landing-loop.mp4",
+    "video/mp4",
+    "",
+    "royal",
+    "trailer,server,season1",
+    24,
+    now - 3600_000 * 6,
+  );
+  insert.run(
+    "mem_seed_poster",
+    "BeeKeeper",
+    "Hoàng hôn tại quảng trường Spawn",
+    "Chụp bằng shader trước giờ sự kiện săn Boss tối thứ 7.",
+    "image",
+    "/static/media/landing-poster.jpg",
+    "image/jpeg",
+    "",
+    "ocean",
+    "spawn,shader,event",
+    19,
+    now - 3600_000 * 3,
+  );
+  insert.run(
+    "mem_seed_chest",
+    "NightOwl",
+    "Rương Hoàng Gia 3D Blender đầu tiên",
+    "Kỷ niệm đêm đập hộp trúng Ngai Vàng JellyVale trước toàn server!",
+    "image",
+    "/static/cases/chest-royal.png",
+    "image/png",
+    "",
+    "candy",
+    "gacha,jackpot,3d",
+    31,
+    now - 3600_000,
+  );
+}
+
+export function listMemories(viewerUsername = null) {
+  const rows = db
+    .prepare(
+      `SELECT id, author, title, caption, media_type, media_url, mime_type, file_name, frame_style, tags, likes_count, created_at
+       FROM memories
+       ORDER BY created_at DESC
+       LIMIT 200`,
+    )
+    .all();
+
+  const likedSet = new Set();
+  if (viewerUsername) {
+    const likes = db
+      .prepare("SELECT memory_id FROM memory_likes WHERE LOWER(username) = LOWER(?)")
+      .all(viewerUsername);
+    for (const r of likes) likedSet.add(r.memory_id);
+  }
+
+  return rows.map((r) => ({
+    id: r.id,
+    author: r.author,
+    title: r.title,
+    caption: r.caption,
+    mediaType: r.media_type,
+    mediaUrl: r.media_url,
+    mimeType: r.mime_type,
+    frameStyle: ALLOWED_FRAMES.has(r.frame_style) ? r.frame_style : "royal",
+    tags: r.tags
+      ? r.tags
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean)
+      : [],
+    likesCount: Number(r.likes_count || 0),
+    likedByMe: likedSet.has(r.id),
+    createdAt: Number(r.created_at),
+  }));
+}
+
+export function createMemoryEntry({
+  author,
+  title,
+  caption = "",
+  mediaType,
+  mediaUrl,
+  mimeType = "",
+  fileName = "",
+  frameStyle = "royal",
+  tags = "",
+}) {
+  const cleanTitle = String(title || "").trim().slice(0, 120);
+  const cleanCaption = String(caption || "").trim().slice(0, 600);
+  const cleanUrl = String(mediaUrl || "").trim();
+  const cleanType = ALLOWED_MEDIA_TYPES.has(mediaType) ? mediaType : "image";
+  const cleanFrame = ALLOWED_FRAMES.has(frameStyle) ? frameStyle : "royal";
+  const cleanTags = String(tags || "")
+    .split(/[,#]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 6)
+    .join(",");
+
+  if (!cleanTitle) {
+    throw new ApiError(400, "VALIDATION_ERROR", "Vui lòng nhập tiêu đề kỷ niệm.");
+  }
+  if (!cleanUrl) {
+    throw new ApiError(400, "VALIDATION_ERROR", "Vui lòng tải ảnh/video hoặc dán đường dẫn media.");
+  }
+
+  const id = `mem_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+  const now = Date.now();
+  db.prepare(`
+    INSERT INTO memories (id, author, title, caption, media_type, media_url, mime_type, file_name, frame_style, tags, likes_count, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+  `).run(
+    id,
+    author,
+    cleanTitle,
+    cleanCaption,
+    cleanType,
+    cleanUrl,
+    String(mimeType || "").slice(0, 120),
+    String(fileName || "").slice(0, 200),
+    cleanFrame,
+    cleanTags,
+    now,
+  );
+  return listMemories(author).find((m) => m.id === id);
+}
+
+export function toggleMemoryLike(memoryId, username) {
+  return withTransaction(() => {
+    const mem = db.prepare("SELECT id, likes_count FROM memories WHERE id = ?").get(memoryId);
+    if (!mem) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy kỷ niệm.");
+
+    const existing = db
+      .prepare("SELECT 1 FROM memory_likes WHERE memory_id = ? AND LOWER(username) = LOWER(?)")
+      .get(memoryId, username);
+
+    let liked = false;
+    let likesCount = Number(mem.likes_count || 0);
+    if (existing) {
+      db.prepare("DELETE FROM memory_likes WHERE memory_id = ? AND LOWER(username) = LOWER(?)").run(
+        memoryId,
+        username,
+      );
+      likesCount = Math.max(0, likesCount - 1);
+      liked = false;
+    } else {
+      db.prepare("INSERT INTO memory_likes (memory_id, username, created_at) VALUES (?, ?, ?)").run(
+        memoryId,
+        username,
+        Date.now(),
+      );
+      likesCount += 1;
+      liked = true;
+    }
+    db.prepare("UPDATE memories SET likes_count = ? WHERE id = ?").run(likesCount, memoryId);
+    return { id: memoryId, likedByMe: liked, likesCount };
+  });
+}
+
+export function deleteMemoryEntry(memoryId, actorUsername, isAdmin = false) {
+  const mem = db.prepare("SELECT id, author, file_name FROM memories WHERE id = ?").get(memoryId);
+  if (!mem) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy kỷ niệm.");
+  if (!isAdmin && mem.author.toLowerCase() !== actorUsername.toLowerCase()) {
+    throw new ApiError(403, "FORBIDDEN", "Bạn chỉ có thể xóa kỷ niệm do chính mình đăng.");
+  }
+  db.prepare("DELETE FROM memories WHERE id = ?").run(memoryId);
+  return { id: memoryId, fileName: mem.file_name || "" };
+}
+
 seedIfEmpty();
+seedMemoriesIfEmpty();
 
