@@ -32,6 +32,8 @@ const FRAME_STYLES: {
   { id: "nature", label: "Thiên Nhiên", icon: "🌿", accent: "#34d399", overlay: "/static/frames/frame-nature.png" },
   { id: "ocean", label: "Đại Dương", icon: "🌊", accent: "#38bdf8", overlay: "/static/frames/frame-ocean.png" },
   { id: "candy", label: "Kẹo Ngọt", icon: "🍬", accent: "#f472b6", overlay: "/static/frames/frame-candy.png" },
+  { id: "hellokitty", label: "Hello Kitty", icon: "🎀", accent: "#ff5c97", overlay: "/static/frames/frame-hellokitty.png" },
+  { id: "jjk", label: "Jujutsu Kaisen", icon: "⚡", accent: "#a855f7", overlay: "/static/frames/frame-jjk.png" },
   { id: "polaroid", label: "Polaroid", icon: "📷", accent: "#e2e8f0", overlay: null },
 ];
 

@@ -3,7 +3,14 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Float, OrbitControls, Sparkles, useGLTF } from "@react-three/drei";
 import * as THREE from "three";
 
-export type MemoryFrameStyle = "royal" | "nature" | "ocean" | "candy" | "polaroid";
+export type MemoryFrameStyle =
+  | "royal"
+  | "nature"
+  | "ocean"
+  | "candy"
+  | "hellokitty"
+  | "jjk"
+  | "polaroid";
 
 const FRAME_GLB = "/static/models/memory-frame.glb";
 useGLTF.preload(FRAME_GLB);
@@ -16,6 +23,8 @@ const FRAME_THEME_COLORS: Record<
   nature: { outer: "#4c2f18", inner: "#c79e38", corner: "#bd9433", gem: "#1ad975" },
   ocean: { outer: "#0f3a57", inner: "#bddff9", corner: "#b2d9f5", gem: "#1ad9ff" },
   candy: { outer: "#db5ca3", inner: "#facc94", corner: "#f8c28a", gem: "#59f0fa" },
+  hellokitty: { outer: "#f472b6", inner: "#fff5f9", corner: "#ffffff", gem: "#e11d48" },
+  jjk: { outer: "#12101c", inner: "#a855f7", corner: "#334155", gem: "#22d3ee" },
   polaroid: { outer: "#f1f5f9", inner: "#e2e8f0", corner: "#cbd5e1", gem: "#38bdf8" },
 };
 

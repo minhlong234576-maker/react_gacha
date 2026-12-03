@@ -843,7 +843,15 @@ export function claimBonusTx(username) {
   });
 }
 
-const ALLOWED_FRAMES = new Set(["royal", "nature", "ocean", "candy", "polaroid"]);
+const ALLOWED_FRAMES = new Set([
+  "royal",
+  "nature",
+  "ocean",
+  "candy",
+  "hellokitty",
+  "jjk",
+  "polaroid",
+]);
 const ALLOWED_MEDIA_TYPES = new Set(["image", "video", "embed"]);
 
 function seedMemoriesIfEmpty() {
