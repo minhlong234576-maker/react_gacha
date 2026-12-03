@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useApp } from "../context/AppContext";
-import { DropItem } from "../data/jellyvale";
+import { DropItem, getRarityIcon } from "../data/jellyvale";
 
 function DropCard({ drop }: { drop: DropItem }) {
   return (
@@ -14,7 +14,7 @@ function DropCard({ drop }: { drop: DropItem }) {
           } as React.CSSProperties
         }
       >
-        <img src={drop.image || "/static/items/_placeholder.svg"} alt="" loading="lazy" />
+        <img src={getRarityIcon(drop.rarity, drop.image)} alt="" loading="lazy" />
         <div>
           <div className="name" title={drop.name}>
             {drop.name}
@@ -69,7 +69,7 @@ export function LiveDropsStrip() {
             } as React.CSSProperties
           }
         >
-          <img src={bestDrop.image || "/static/items/_placeholder.svg"} alt="" />
+          <img src={getRarityIcon(bestDrop.rarity, bestDrop.image)} alt="" />
           <div className="live-best-copy">
             <span className="live-kicker">
               <i /> Best hôm nay

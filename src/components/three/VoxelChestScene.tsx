@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef } from "react";
+import { Suspense, useEffect, useMemo, useRef } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { Float, OrbitControls, Sparkles } from "@react-three/drei";
+import { Float, OrbitControls, Sparkles, useGLTF } from "@react-three/drei";
 import * as THREE from "three";
 import {
   ChestThemeVariant,
@@ -11,9 +11,18 @@ import {
 export type { ChestThemeVariant };
 export type ChestPhase = "idle" | "opening" | "revealed";
 
+const CHEST_GLB_PATHS: Record<ChestThemeVariant, string> = {
+  nature: "/static/models/chest-nature.glb",
+  royal: "/static/models/chest-royal.glb",
+  ocean: "/static/models/chest-ocean.glb",
+  candy: "/static/models/chest-candy.glb",
+};
+
+Object.values(CHEST_GLB_PATHS).forEach((p) => useGLTF.preload(p));
+
 /**
- * Studio IBL environment baked via PMREMGenerator (threejs-lighting skill)
- * using a lightweight pure-THREE studio rig so no duplicate Three.js bundle is loaded.
+ * Studio IBL environment baked via PMREMGenerator so Blender PBR metallic & coat
+ * materials catch warm key, cool fill, and crisp rim specular highlights.
  */
 function StudioEnvironment() {
   const gl = useThree((state) => state.gl);
@@ -26,11 +35,11 @@ function StudioEnvironment() {
     const studioScene = new THREE.Scene();
     const boxGeo = new THREE.BoxGeometry(1, 1, 1);
     const panels: Array<{ pos: [number, number, number]; scale: [number, number, number]; color: number }> = [
-      { pos: [0, 6, 0], scale: [10, 0.2, 10], color: 0xffffff },
-      { pos: [6, 3, 4], scale: [0.2, 6, 8], color: 0xfff3d6 },
-      { pos: [-6, 2.5, 3], scale: [0.2, 5, 7], color: 0xdbeafe },
-      { pos: [0, -4, 0], scale: [10, 0.2, 10], color: 0x3b2f63 },
-      { pos: [0, 2, -6], scale: [10, 6, 0.2], color: 0xfef9c3 },
+      { pos: [0, 6.5, 0], scale: [12, 0.2, 12], color: 0xffffff },
+      { pos: [6.5, 3.2, 4.2], scale: [0.2, 6.5, 8.5], color: 0xfff1cc },
+      { pos: [-6.5, 2.8, 3.2], scale: [0.2, 5.5, 7.5], color: 0xc7e6ff },
+      { pos: [0, -4.2, 0], scale: [12, 0.2, 12], color: 0x2d244c },
+      { pos: [0, 2.5, -6.5], scale: [11, 6.5, 0.2], color: 0xfde68a },
     ];
     const mats: THREE.Material[] = [];
     for (const panel of panels) {
@@ -46,7 +55,7 @@ function StudioEnvironment() {
     const prevEnv = scene.environment;
     const prevIntensity = scene.environmentIntensity;
     scene.environment = target.texture;
-    scene.environmentIntensity = 0.72;
+    scene.environmentIntensity = 0.92;
 
     boxGeo.dispose();
     mats.forEach((m) => m.dispose());
@@ -62,7 +71,7 @@ function StudioEnvironment() {
   return null;
 }
 
-/** Soft radial contact shadow quad beneath the chest (1 draw call, sRGB CanvasTexture). */
+/** Soft radial contact shadow quad beneath the chest. */
 function ContactShadow({ y = -0.58 }: { y?: number }) {
   const texture = useMemo(() => {
     const size = 128;
@@ -72,9 +81,9 @@ function ContactShadow({ y = -0.58 }: { y?: number }) {
     const ctx = canvas.getContext("2d");
     if (ctx) {
       const grad = ctx.createRadialGradient(size / 2, size / 2, 4, size / 2, size / 2, size / 2);
-      grad.addColorStop(0, "rgba(18, 12, 30, 0.44)");
-      grad.addColorStop(0.55, "rgba(18, 12, 30, 0.18)");
-      grad.addColorStop(1, "rgba(18, 12, 30, 0)");
+      grad.addColorStop(0, "rgba(12, 10, 26, 0.52)");
+      grad.addColorStop(0.55, "rgba(12, 10, 26, 0.2)");
+      grad.addColorStop(1, "rgba(12, 10, 26, 0)");
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, size, size);
     }
@@ -83,13 +92,11 @@ function ContactShadow({ y = -0.58 }: { y?: number }) {
     return tex;
   }, []);
 
-  useEffect(() => {
-    return () => texture.dispose();
-  }, [texture]);
+  useEffect(() => () => texture.dispose(), [texture]);
 
   return (
     <mesh position={[0, y, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-      <planeGeometry args={[2.5, 2.0]} />
+      <planeGeometry args={[2.7, 2.2]} />
       <meshBasicMaterial map={texture} transparent depthWrite={false} />
     </mesh>
   );
@@ -104,20 +111,25 @@ interface ChestMeshProps {
   yOffset?: number;
 }
 
-function ThemedChestModel({
+function BlenderChestModel({
   variant,
   accentColor,
   rewardColor,
   phase,
   scale = 1,
-  yOffset = -0.1,
+  yOffset = -0.08,
 }: ChestMeshProps) {
+  const gltf = useGLTF(CHEST_GLB_PATHS[variant]);
+  const clonedScene = useMemo(() => gltf.scene.clone(true), [gltf.scene]);
+  const lidNode = useMemo(() => clonedScene.getObjectByName("LidPivot") ?? null, [clonedScene]);
+
   const rootRef = useRef<THREE.Group>(null);
-  const lidRef = useRef<THREE.Group>(null);
   const rewardRef = useRef<THREE.Mesh>(null);
   const beamRef = useRef<THREE.Mesh>(null);
+  const ringRef = useRef<THREE.Mesh>(null);
   const glowLightRef = useRef<THREE.PointLight>(null);
   const openTimeRef = useRef(0);
+  const revealTimeRef = useRef(0);
 
   const glowColor = rewardColor || accentColor;
 
@@ -128,44 +140,78 @@ function ThemedChestModel({
     if (rootRef.current) {
       if (phase === "opening") {
         openTimeRef.current += dt;
-        rootRef.current.rotation.z = Math.sin(openTimeRef.current * 42) * 0.075;
+        revealTimeRef.current = 0;
+        const rumble = Math.min(1, openTimeRef.current * 1.4);
+        rootRef.current.rotation.z = Math.sin(openTimeRef.current * 44) * 0.085 * rumble;
+        rootRef.current.position.y = yOffset + Math.abs(Math.sin(openTimeRef.current * 24)) * 0.06 * rumble;
+        const squash = 1 + Math.sin(openTimeRef.current * 24) * 0.03 * rumble;
+        rootRef.current.scale.set(scale / Math.sqrt(squash), scale * squash, scale / Math.sqrt(squash));
       } else {
         openTimeRef.current = 0;
+        if (phase === "revealed") {
+          revealTimeRef.current += dt;
+        } else {
+          revealTimeRef.current = 0;
+        }
         rootRef.current.rotation.z = THREE.MathUtils.damp(rootRef.current.rotation.z, 0, 8, dt);
-        const targetY = phase === "revealed" ? Math.sin(t * 0.8) * 0.22 : Math.sin(t * 0.55) * 0.18;
+        rootRef.current.position.y = THREE.MathUtils.damp(rootRef.current.position.y, yOffset, 7, dt);
+        const popScale =
+          phase === "revealed" && revealTimeRef.current < 0.35
+            ? scale * (1 + Math.sin((revealTimeRef.current / 0.35) * Math.PI) * 0.09)
+            : scale;
+        rootRef.current.scale.setScalar(THREE.MathUtils.damp(rootRef.current.scale.x, popScale, 10, dt));
+        const targetY = phase === "revealed" ? Math.sin(t * 0.9) * 0.24 : Math.sin(t * 0.55) * 0.22;
         rootRef.current.rotation.y = THREE.MathUtils.damp(rootRef.current.rotation.y, targetY, 4, dt);
       }
     }
 
-    if (lidRef.current) {
-      const targetLidAngle = phase === "idle" ? 0 : phase === "opening" ? -0.35 : -1.55;
-      lidRef.current.rotation.x = THREE.MathUtils.damp(
-        lidRef.current.rotation.x,
+    if (lidNode) {
+      const targetLidAngle =
+        phase === "idle"
+          ? -0.06 + Math.sin(t * 1.6) * 0.025
+          : phase === "opening"
+            ? -0.34 - Math.abs(Math.sin(openTimeRef.current * 26)) * 0.14
+            : -1.48;
+      lidNode.rotation.x = THREE.MathUtils.damp(
+        lidNode.rotation.x,
         targetLidAngle,
-        phase === "revealed" ? 7 : 9,
+        phase === "revealed" ? 7.5 : 10,
         dt,
       );
     }
 
     if (rewardRef.current) {
-      const targetY = phase === "revealed" ? 0.95 + Math.sin(t * 3) * 0.08 : 0.15;
-      const targetScale = phase === "revealed" ? 1 : 0.01;
+      const targetY = phase === "revealed" ? 1.02 + Math.sin(t * 3.2) * 0.09 : 0.15;
+      const targetScale = phase === "revealed" ? 1.05 : 0.005;
       rewardRef.current.position.y = THREE.MathUtils.damp(rewardRef.current.position.y, targetY, 6, dt);
       rewardRef.current.scale.setScalar(
         THREE.MathUtils.damp(rewardRef.current.scale.x, targetScale, 8, dt),
       );
-      rewardRef.current.rotation.y += dt * 1.8;
-      rewardRef.current.rotation.x = Math.sin(t * 1.5) * 0.25;
+      rewardRef.current.rotation.y += dt * 2.1;
+      rewardRef.current.rotation.x = Math.sin(t * 1.7) * 0.25;
     }
 
     if (beamRef.current) {
-      const targetOpacity = phase === "revealed" ? 0.28 : phase === "opening" ? 0.14 : 0;
+      const targetOpacity = phase === "revealed" ? 0.34 : phase === "opening" ? 0.16 : 0;
       const mat = beamRef.current.material as THREE.MeshBasicMaterial;
       mat.opacity = THREE.MathUtils.damp(mat.opacity, targetOpacity, 6, dt);
     }
 
+    if (ringRef.current) {
+      const mat = ringRef.current.material as THREE.MeshBasicMaterial;
+      if (phase === "revealed") {
+        const p = Math.min(1, revealTimeRef.current * 1.5);
+        const s = 0.65 + p * 1.65;
+        ringRef.current.scale.set(s, s, 1);
+        mat.opacity = (1 - p) * 0.65;
+      } else {
+        ringRef.current.scale.set(0.5, 0.5, 1);
+        mat.opacity = 0;
+      }
+    }
+
     if (glowLightRef.current) {
-      const targetIntensity = phase === "revealed" ? 18 : phase === "opening" ? 8 : 2;
+      const targetIntensity = phase === "revealed" ? 22 : phase === "opening" ? 10 : 2.5;
       glowLightRef.current.intensity = THREE.MathUtils.damp(
         glowLightRef.current.intensity,
         targetIntensity,
@@ -177,53 +223,77 @@ function ThemedChestModel({
 
   return (
     <group ref={rootRef} position={[0, yOffset, 0]} scale={scale}>
-      <ThemedChestBase
-        variant={variant}
-        glowColor={glowColor}
-        isOpening={phase !== "idle"}
-      />
+      <primitive object={clonedScene} />
 
-      {/* Dynamic candela point light rising from the chest interior */}
       <pointLight
         ref={glowLightRef}
-        position={[0, 0.55, 0.25]}
+        position={[0, 0.6, 0.3]}
         color={glowColor}
-        intensity={2}
-        distance={5.5}
+        intensity={2.5}
+        distance={6}
         decay={2}
       />
 
-      {/* Light beam */}
-      <mesh ref={beamRef} position={[0, 1.1, 0]}>
-        <cylinderGeometry args={[0.58, 0.28, 1.8, 16, 1, true]} />
+      {/* Volumetric light shaft rising when opening / revealed */}
+      <mesh ref={beamRef} position={[0, 1.15, 0]}>
+        <cylinderGeometry args={[0.64, 0.26, 1.9, 20, 1, true]} />
         <meshBasicMaterial
           color={glowColor}
           transparent
           opacity={0}
           side={THREE.DoubleSide}
           depthWrite={false}
+          blending={THREE.AdditiveBlending}
         />
       </mesh>
 
-      {/* Hinged lid pivoting from rear edge */}
-      <group ref={lidRef} position={[0, 0.14, -0.5]}>
-        <ThemedChestLid variant={variant} />
-      </group>
+      {/* Expanding rarity shockwave ring on reveal */}
+      <mesh ref={ringRef} position={[0, -0.36, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <ringGeometry args={[0.72, 0.92, 32]} />
+        <meshBasicMaterial
+          color={glowColor}
+          transparent
+          opacity={0}
+          side={THREE.DoubleSide}
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+        />
+      </mesh>
 
-      {/* Floating physical iridescent reward gem */}
-      <mesh ref={rewardRef} position={[0, 0.15, 0]} scale={0.01}>
-        <octahedronGeometry args={[0.36, 0]} />
+      {/* Floating physical iridescent reward crystal */}
+      <mesh ref={rewardRef} position={[0, 0.15, 0]} scale={0.005}>
+        <octahedronGeometry args={[0.38, 0]} />
         <meshPhysicalMaterial
           color={glowColor}
           emissive={glowColor}
           emissiveIntensity={0.95}
-          roughness={0.12}
-          metalness={0.65}
+          roughness={0.1}
+          metalness={0.62}
           clearcoat={1}
-          clearcoatRoughness={0.06}
-          iridescence={0.65}
+          clearcoatRoughness={0.05}
+          iridescence={0.75}
         />
       </mesh>
+    </group>
+  );
+}
+
+/** Procedural fallback while GLB streams in (zero visual pop). */
+function ProceduralFallbackChest({
+  variant,
+  accentColor,
+  rewardColor,
+  phase,
+  scale = 1,
+  yOffset = -0.1,
+}: ChestMeshProps) {
+  const glowColor = rewardColor || accentColor;
+  return (
+    <group position={[0, yOffset, 0]} scale={scale}>
+      <ThemedChestBase variant={variant} glowColor={glowColor} isOpening={phase !== "idle"} />
+      <group position={[0, 0.14, -0.5]}>
+        <ThemedChestLid variant={variant} />
+      </group>
     </group>
   );
 }
@@ -258,36 +328,50 @@ export function VoxelChestScene({
         position: "relative",
         cursor: "grab",
       }}
-      aria-label="Mô hình rương 3D JellyVale — kéo để xoay 360 độ"
+      aria-label="Mô hình rương 3D Blender JellyVale — kéo để xoay 360 độ"
     >
       <Canvas
         dpr={[1, 2]}
-        camera={{ position: [0, 0.95, 3.85], fov: 38 }}
+        camera={{ position: [0.35, 1.05, 3.65], fov: 37 }}
         gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
       >
         <StudioEnvironment />
-        <hemisphereLight intensity={0.65} color="#fffdf8" groundColor="#3b2f63" />
-        <directionalLight position={[4, 6, 5]} intensity={1.5} color="#fff7ed" />
-        <directionalLight position={[-4, 3, 2]} intensity={0.65} color="#e0f2fe" />
-        <Float speed={1.8} rotationIntensity={0.08} floatIntensity={0.18}>
-          <ThemedChestModel
-            variant={variant}
-            accentColor={accentColor}
-            rewardColor={rewardColor}
-            phase={phase}
-            scale={scale}
-            yOffset={yOffset}
-          />
+        <hemisphereLight intensity={0.7} color="#fffdf8" groundColor="#33275a" />
+        <directionalLight position={[4, 6, 5]} intensity={1.7} color="#fff7ed" />
+        <directionalLight position={[-4, 3, 2]} intensity={0.75} color="#dbeafe" />
+        <directionalLight position={[0, 2.5, -5]} intensity={1.1} color={rewardColor || accentColor} />
+        <Float speed={1.7} rotationIntensity={0.07} floatIntensity={0.16}>
+          <Suspense
+            fallback={
+              <ProceduralFallbackChest
+                variant={variant}
+                accentColor={accentColor}
+                rewardColor={rewardColor}
+                phase={phase}
+                scale={scale}
+                yOffset={yOffset}
+              />
+            }
+          >
+            <BlenderChestModel
+              variant={variant}
+              accentColor={accentColor}
+              rewardColor={rewardColor}
+              phase={phase}
+              scale={scale}
+              yOffset={yOffset}
+            />
+          </Suspense>
         </Float>
-        <ContactShadow y={yOffset - 0.52 * scale} />
+        <ContactShadow y={yOffset - 0.46 * scale} />
         <Sparkles
-          count={phase === "revealed" ? 45 : 22}
-          scale={[3.4, 2.2, 3.4]}
-          size={phase === "revealed" ? 3.5 : 2.2}
-          speed={phase === "opening" ? 1.8 : 0.4}
+          count={phase === "revealed" ? 54 : 26}
+          scale={[3.5, 2.3, 3.5]}
+          size={phase === "revealed" ? 3.8 : 2.3}
+          speed={phase === "opening" ? 2.1 : 0.45}
           color={rewardColor || accentColor}
         />
-        <OrbitControls enableZoom={false} enablePan={false} minPolarAngle={0.6} maxPolarAngle={1.8} />
+        <OrbitControls enableZoom={false} enablePan={false} minPolarAngle={0.55} maxPolarAngle={1.82} />
       </Canvas>
     </div>
   );

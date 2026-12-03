@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { InventoryItem, useApp } from "../context/AppContext";
-import { CaseItemPoolEntry, RARITY_LABELS, formatCoin } from "../data/jellyvale";
+import { CaseItemPoolEntry, RARITY_LABELS, formatCoin, getRarityIcon } from "../data/jellyvale";
 
 type TargetSort = "price_asc" | "price_desc" | "chance_desc";
 
@@ -278,7 +278,7 @@ export function UpgradePage() {
                     background: "hsl(var(--surface-overlay))",
                   }}
                 >
-                  <img src="/static/items/_placeholder.svg" alt="" style={{ height: 54 }} />
+                  <img src={getRarityIcon(item.rarity)} alt="" style={{ height: 54, objectFit: "contain" }} />
                   <div style={{ fontWeight: 700, fontSize: 12 }}>{item.name}</div>
                   <div style={{ fontSize: 11, color: "hsl(var(--mc-gold))", fontWeight: 800 }}>
                     {formatCoin(item.value)} Coin
@@ -386,9 +386,9 @@ export function UpgradePage() {
           {displayTarget ? (
             <>
               <img
-                src="/static/items/_placeholder.svg"
+                src={getRarityIcon(displayTarget.rarity)}
                 alt=""
-                style={{ marginTop: 10, height: 74 }}
+                style={{ marginTop: 10, height: 74, objectFit: "contain" }}
               />
               <div style={{ fontWeight: 700, marginTop: 8 }}>{displayTarget.name}</div>
               <div style={{ fontSize: 11.5, color: displayTarget.color, fontWeight: 700 }}>
@@ -462,7 +462,7 @@ export function UpgradePage() {
                         onChange={() => toggleStake(item.uid)}
                       />
                       <div className="art" style={{ "--rarity": item.color } as React.CSSProperties}>
-                        <img src="/static/items/_placeholder.svg" alt="" loading="lazy" />
+                        <img src={getRarityIcon(item.rarity)} alt="" loading="lazy" />
                       </div>
                       <div className="name" title={item.name}>
                         {item.name}
@@ -523,7 +523,7 @@ export function UpgradePage() {
                     }}
                   />
                   <div className="art" style={{ "--rarity": t.color } as React.CSSProperties}>
-                    <img src="/static/items/_placeholder.svg" alt="" loading="lazy" />
+                    <img src={getRarityIcon(t.rarity)} alt="" loading="lazy" />
                   </div>
                   <div className="name" title={t.name}>
                     {t.name}

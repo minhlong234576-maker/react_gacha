@@ -1,13 +1,24 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApp } from "../context/AppContext";
-import { RARITY_LABELS, formatCoin } from "../data/jellyvale";
+import { RARITY_LABELS, Rarity, formatCoin, getRarityIcon } from "../data/jellyvale";
+
+const RARITY_FILTERS: { id: "all" | Rarity; label: string }[] = [
+  { id: "all", label: "Tất cả" },
+  { id: "covert", label: "Thần thoại" },
+  { id: "classified", label: "Cực hiếm" },
+  { id: "restricted", label: "Hiếm" },
+  { id: "milspec", label: "Quân dụng" },
+  { id: "industrial", label: "Công nghiệp" },
+  { id: "consumer", label: "Phổ thông" },
+];
 
 type SortBy = "newest" | "price_desc" | "price_asc";
 
 export function InventoryPage() {
   const { user, inventory, sellInventoryItem, sellAllInventory, withdrawInventoryItem } = useApp();
   const [search, setSearch] = useState("");
+  const [rarityFilter, setRarityFilter] = useState<"all" | Rarity>("all");
   const [sortBy, setSortBy] = useState<SortBy>("newest");
   const [sellingUid, setSellingUid] = useState<string | null>(null);
   const [withdrawingUid, setWithdrawingUid] = useState<string | null>(null);
@@ -22,14 +33,16 @@ export function InventoryPage() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = inventory.filter(
-      (i) => !q || i.name.toLowerCase().includes(q) || i.item_id.toLowerCase().includes(q),
+      (i) =>
+        (rarityFilter === "all" || i.rarity === rarityFilter) &&
+        (!q || i.name.toLowerCase().includes(q) || i.item_id.toLowerCase().includes(q)),
     );
     return list.sort((a, b) => {
       if (sortBy === "price_desc") return b.value - a.value;
       if (sortBy === "price_asc") return a.value - b.value;
       return b.obtainedAt - a.obtainedAt;
     });
-  }, [inventory, search, sortBy]);
+  }, [inventory, search, rarityFilter, sortBy]);
 
   const handleSell = async (uid: string, name: string, value: number) => {
     setSellingUid(uid);
@@ -149,6 +162,19 @@ export function InventoryPage() {
             )}
           </div>
 
+          <div className="jv-chip-row" style={{ marginBottom: 14 }}>
+            {RARITY_FILTERS.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                className={`jv-chip ${rarityFilter === f.id ? "is-active" : ""}`}
+                onClick={() => setRarityFilter(f.id)}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+
           {filtered.length === 0 ? (
             <section
               style={{
@@ -186,7 +212,7 @@ export function InventoryPage() {
                     }
                   >
                     <div className="art" style={{ "--rarity": item.color } as React.CSSProperties}>
-                      <img src="/static/items/_placeholder.svg" alt="" loading="lazy" />
+                      <img src={getRarityIcon(item.rarity)} alt="" loading="lazy" />
                     </div>
                     <h3 className="name" title={item.name}>
                       {item.name}

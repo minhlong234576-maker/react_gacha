@@ -1,0 +1,597 @@
+/* ==========================================================================
+   JELLYVALE — VOXEL-LUXURY DESIGN SYSTEM & MOTION CHOREOGRAPHY
+   Generated from OpenMotion Design Studio tokens + Blender 5.3 3D pipeline
+   ========================================================================== */
+
+:root {
+  --motion-snap: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-spring: cubic-bezier(0.34, 1.48, 0.64, 1);
+  --motion-reel: cubic-bezier(0.08, 0.88, 0.16, 1);
+}
+
+/* Smooth page enter choreography */
+.page {
+  animation: jv-page-enter 380ms var(--motion-snap) both;
+}
+
+@keyframes jv-page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ---------- STUDIO PANEL & 3D STAGE ---------- */
+
+.jv-studio-panel {
+  position: relative;
+  background: hsl(var(--surface-raised));
+  border: 2px solid hsl(var(--border-strong));
+  border-radius: 18px;
+  padding: 24px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    var(--card-shadow);
+  transition: border-color 220ms var(--motion-snap), box-shadow 220ms var(--motion-snap);
+}
+
+.jv-stage-3d {
+  position: relative;
+  margin-top: 14px;
+  border-radius: 16px;
+  border: 1px solid hsl(var(--border-strong));
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse 68% 60% at 50% 42%, color-mix(in srgb, var(--stage-accent, #f59e0b) 24%, transparent), transparent 72%),
+    radial-gradient(ellipse 90% 40% at 50% 100%, rgba(15, 23, 42, 0.22), transparent 70%),
+    hsl(var(--surface-overlay));
+  transition: box-shadow 360ms var(--motion-snap), border-color 360ms var(--motion-snap);
+}
+
+.jv-stage-3d[data-phase="opening"] {
+  border-color: color-mix(in srgb, var(--stage-accent, #f59e0b) 72%, white);
+  box-shadow: 0 0 36px -8px color-mix(in srgb, var(--stage-accent, #f59e0b) 55%, transparent);
+}
+
+.jv-stage-3d[data-phase="revealed"] {
+  border-color: var(--stage-accent, #f59e0b);
+  box-shadow: 0 0 48px -6px color-mix(in srgb, var(--stage-accent, #f59e0b) 70%, transparent);
+}
+
+.jv-3d-badge {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  background: rgba(10, 14, 26, 0.72);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+
+.jv-3d-badge i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--stage-accent, #38bdf8);
+  box-shadow: 0 0 8px var(--stage-accent, #38bdf8);
+}
+
+/* ---------- KINETIC CASE-OPENING REEL ---------- */
+
+.jv-reel-shell {
+  position: relative;
+  margin-top: 16px;
+  border-radius: 16px;
+  border: 2px solid hsl(var(--border-strong));
+  background: hsl(var(--surface-overlay));
+  padding: 14px 0;
+  overflow: hidden;
+  user-select: none;
+}
+
+.jv-reel-shell::before,
+.jv-reel-shell::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 64px;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.jv-reel-shell::before {
+  left: 0;
+  background: linear-gradient(90deg, hsl(var(--surface-overlay)), transparent);
+}
+
+.jv-reel-shell::after {
+  right: 0;
+  background: linear-gradient(270deg, hsl(var(--surface-overlay)), transparent);
+}
+
+.jv-reel-pointer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 3px;
+  transform: translateX(-50%);
+  background: linear-gradient(180deg, #fbbf24 0%, #f97316 50%, #fbbf24 100%);
+  box-shadow: 0 0 16px rgba(251, 191, 36, 0.9);
+  z-index: 5;
+  pointer-events: none;
+}
+
+.jv-reel-pointer::before,
+.jv-reel-pointer::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: 7px solid transparent;
+  border-right: 7px solid transparent;
+}
+
+.jv-reel-pointer::before {
+  top: 0;
+  border-top: 9px solid #fbbf24;
+}
+
+.jv-reel-pointer::after {
+  bottom: 0;
+  border-bottom: 9px solid #fbbf24;
+}
+
+.jv-reel-track {
+  display: flex;
+  gap: 10px;
+  padding-left: 50%;
+  will-change: transform;
+}
+
+.jv-reel-card {
+  flex: 0 0 124px;
+  height: 122px;
+  border-radius: 12px;
+  padding: 10px 8px;
+  background: hsl(var(--surface-raised));
+  border: 1px solid hsl(var(--border-subtle));
+  border-bottom: 4px solid var(--rc, #b0c3d9);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  text-align: center;
+  box-shadow: inset 0 -22px 26px -18px color-mix(in srgb, var(--rc, #b0c3d9) 48%, transparent);
+  transition: transform 240ms var(--motion-spring), box-shadow 240ms var(--motion-snap);
+}
+
+.jv-reel-card.is-winner {
+  transform: scale(1.06);
+  border-color: var(--rc);
+  box-shadow:
+    0 0 26px -4px color-mix(in srgb, var(--rc) 75%, transparent),
+    inset 0 -24px 28px -14px color-mix(in srgb, var(--rc) 62%, transparent);
+}
+
+.jv-reel-card img {
+  width: 54px;
+  height: 54px;
+  object-fit: contain;
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.35));
+}
+
+.jv-reel-card-name {
+  font-size: 0.74rem;
+  font-weight: 700;
+  line-height: 1.2;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jv-reel-card-tag {
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  font-weight: 700;
+  color: var(--rc);
+}
+
+/* ---------- WIN CELEBRATION CARD ---------- */
+
+.jv-win-card {
+  position: relative;
+  overflow: hidden;
+  margin-top: 16px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 2px solid var(--rc, #fbbf24);
+  background:
+    linear-gradient(125deg, color-mix(in srgb, var(--rc, #fbbf24) 16%, transparent), transparent 60%),
+    hsl(var(--surface-overlay));
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  animation: jv-win-pop 440ms var(--motion-spring) both;
+}
+
+.jv-win-card::after {
+  content: "";
+  position: absolute;
+  inset: -40% auto -40% -60%;
+  width: 45%;
+  transform: skewX(-24deg);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+  animation: jv-foil-sweep 1.2s var(--motion-snap) 120ms both;
+  pointer-events: none;
+}
+
+@keyframes jv-win-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.92) translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes jv-foil-sweep {
+  from {
+    left: -60%;
+  }
+  to {
+    left: 135%;
+  }
+}
+
+.jv-win-icon {
+  width: 64px;
+  height: 64px;
+  object-fit: contain;
+  filter: drop-shadow(0 8px 18px color-mix(in srgb, var(--rc, #fbbf24) 65%, transparent));
+  animation: jv-float-soft 2.6s ease-in-out infinite;
+}
+
+@keyframes jv-float-soft {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+/* ---------- POOL ITEM ROW ---------- */
+
+.jv-pool-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid hsl(var(--border-subtle));
+  border-left: 4px solid var(--rc, #b0c3d9);
+  background: hsl(var(--surface-overlay));
+  transition: transform 180ms var(--motion-snap), border-color 180ms var(--motion-snap);
+}
+
+.jv-pool-item:hover {
+  transform: translateX(3px);
+  border-color: color-mix(in srgb, var(--rc, #b0c3d9) 65%, transparent);
+}
+
+.jv-pool-item img {
+  width: 42px;
+  height: 42px;
+  object-fit: contain;
+  flex-shrink: 0;
+  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.28));
+}
+
+.jv-chance-bar {
+  height: 4px;
+  width: 100%;
+  max-width: 110px;
+  border-radius: 999px;
+  background: hsl(var(--border-subtle));
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+.jv-chance-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--rc, #fbbf24);
+  border-radius: 999px;
+}
+
+/* ---------- STUDIO CASE CATALOG CARDS ---------- */
+
+.jv-case-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(226px, 1fr));
+  gap: 16px;
+}
+
+.jv-case-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 16px;
+  border-radius: 16px;
+  background: hsl(var(--surface-raised));
+  border: 1px solid hsl(var(--border-subtle));
+  border-top: 3px solid var(--case-accent, #fbbf24);
+  text-decoration: none !important;
+  color: inherit !important;
+  box-shadow: var(--card-shadow);
+  transition: transform 240ms var(--motion-spring), box-shadow 240ms var(--motion-snap), border-color 220ms;
+}
+
+.jv-case-card:hover {
+  transform: translateY(-6px);
+  border-color: var(--case-accent, #fbbf24);
+  box-shadow: 0 18px 34px -12px color-mix(in srgb, var(--case-accent, #fbbf24) 40%, rgba(0, 0, 0, 0.35));
+}
+
+.jv-case-card.is-active {
+  border-color: var(--case-accent, #fbbf24);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--case-accent, #fbbf24) 35%, transparent), var(--card-shadow);
+}
+
+.jv-case-card-img-wrap {
+  height: 120px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: radial-gradient(circle at 50% 55%, color-mix(in srgb, var(--case-accent, #fbbf24) 22%, transparent), transparent 72%);
+}
+
+.jv-case-card img {
+  width: 108px;
+  height: 108px;
+  object-fit: contain;
+  filter: drop-shadow(0 12px 16px rgba(0, 0, 0, 0.3));
+  transition: transform 280ms var(--motion-spring);
+}
+
+.jv-case-card:hover img {
+  transform: scale(1.09) translateY(-4px);
+}
+
+/* ---------- LANDING STAGE SWITCHER ---------- */
+
+.lp-stage-controls {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 5;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lp-stage-pill {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(12, 16, 28, 0.72);
+  color: #f8fafc;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  transition: background 180ms, border-color 180ms, transform 160ms var(--motion-snap);
+}
+
+.lp-stage-pill:hover {
+  transform: translateY(-1px);
+  border-color: rgba(251, 191, 36, 0.75);
+}
+
+.lp-stage-pill.is-active {
+  background: linear-gradient(135deg, #fbbf24, #f59e0b);
+  color: #111827;
+  border-color: transparent;
+}
+
+.lp-chest-bar {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 5;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(10, 14, 26, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(10px);
+}
+
+/* ---------- ROULETTE & CHIPS ---------- */
+
+.jv-chip-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.jv-chip {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid hsl(var(--border-strong));
+  background: hsl(var(--surface-overlay));
+  color: inherit;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 150ms var(--motion-snap), border-color 150ms, background 150ms;
+}
+
+.jv-chip:hover {
+  transform: translateY(-2px);
+  border-color: hsl(var(--accent));
+}
+
+.jv-chip.is-active {
+  background: hsl(var(--accent));
+  color: #111827;
+  border-color: transparent;
+}
+
+.jv-side-card {
+  position: relative;
+  padding: 14px 12px;
+  border-radius: 14px;
+  border: 2px solid hsl(var(--border-subtle));
+  background: hsl(var(--surface-overlay));
+  cursor: pointer;
+  color: inherit;
+  font-weight: 700;
+  text-align: center;
+  transition: transform 200ms var(--motion-spring), border-color 180ms, box-shadow 200ms;
+}
+
+.jv-side-card:hover {
+  transform: translateY(-3px);
+}
+
+.jv-side-card.is-selected {
+  border-color: var(--side-color);
+  box-shadow: 0 10px 24px -10px color-mix(in srgb, var(--side-color) 65%, transparent);
+}
+
+.jv-side-card.is-winner {
+  animation: jv-win-pop 420ms var(--motion-spring);
+  background: color-mix(in srgb, var(--side-color) 18%, hsl(var(--surface-overlay)));
+}
+
+/* ---------- BATTLE ARENA ---------- */
+
+.jv-battle-arena {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+  margin-top: 20px;
+}
+
+.jv-battle-slot {
+  padding: 18px 16px;
+  border-radius: 16px;
+  border: 2px solid hsl(var(--border-subtle));
+  background: hsl(var(--surface-overlay));
+  text-align: center;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  transition: border-color 240ms, box-shadow 240ms, transform 240ms var(--motion-spring);
+}
+
+.jv-battle-slot.is-win {
+  border-color: hsl(var(--positive));
+  box-shadow: 0 0 32px -10px hsl(var(--positive) / 0.65);
+  transform: scale(1.02);
+}
+
+.jv-battle-slot.is-lose {
+  opacity: 0.72;
+  border-color: hsl(var(--negative) / 0.5);
+}
+
+.jv-battle-vs {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  font-family: var(--font-display);
+  font-weight: 800;
+  background: linear-gradient(135deg, #f59e0b, #ef4444);
+  color: #fff;
+  box-shadow: 0 8px 20px rgba(239, 68, 68, 0.35);
+}
+
+.jv-battle-vs.is-busy {
+  animation: jv-vs-pulse 0.65s ease-in-out infinite alternate;
+}
+
+@keyframes jv-vs-pulse {
+  from {
+    transform: scale(0.95) rotate(-4deg);
+  }
+  to {
+    transform: scale(1.12) rotate(4deg);
+  }
+}
+
+/* ---------- BONUS COUNTDOWN ---------- */
+
+.jv-countdown {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: hsl(var(--surface-overlay));
+  border: 1px solid hsl(var(--border-strong));
+  font-family: var(--font-mono);
+  font-size: 0.95rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 720px) {
+  .jv-battle-arena {
+    grid-template-columns: 1fr;
+  }
+  .jv-battle-vs {
+    margin: 0 auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page,
+  .jv-win-card,
+  .jv-win-card::after,
+  .jv-win-icon,
+  .jv-battle-vs.is-busy {
+    animation: none !important;
+  }
+  .jv-reel-track {
+    transition-duration: 0.01ms !important;
+  }
+}
+

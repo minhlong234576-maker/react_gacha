@@ -64,6 +64,22 @@ export const RARITY_LABELS: Record<Rarity, string> = {
   covert: "Thần thoại",
 };
 
+export const RARITY_ICONS: Record<Rarity, string> = {
+  consumer: "/static/items/rarity-consumer.png",
+  industrial: "/static/items/rarity-industrial.png",
+  milspec: "/static/items/rarity-milspec.png",
+  restricted: "/static/items/rarity-restricted.png",
+  classified: "/static/items/rarity-classified.png",
+  covert: "/static/items/rarity-covert.png",
+};
+
+export function getRarityIcon(rarity: Rarity, existingImage?: string): string {
+  if (existingImage && !existingImage.includes("_placeholder")) {
+    return existingImage;
+  }
+  return RARITY_ICONS[rarity] || RARITY_ICONS.consumer;
+}
+
 export function formatCoin(value: number): string {
   return Math.round(value)
     .toString()
@@ -266,31 +282,31 @@ export const INITIAL_BEST_DROP: DropItem = {
   is_bot: 1,
   item_id: "royal_04",
   name: "Đồ Hoàng Gia 4",
-  rarity: "consumer",
+  rarity: "milspec",
   value: 295100,
-  image: "/static/items/_placeholder.svg",
-  color: "#b0c3d9",
+  image: "/static/items/rarity-milspec.png",
+  color: "#4b69ff",
   case_id: "jelly-jackpot",
   created_at: 1796221855,
   value_fmt: "295.100",
 };
 
 export const INITIAL_DROPS: DropItem[] = [
-  { id: 46180, player: "NightOwl", is_bot: 1, item_id: "vault_elytra_2", name: "Elytra Ánh Kim", rarity: "classified", value: 72000, image: "/static/items/_placeholder.svg", color: "#d32ce6", case_id: "jelly-vault", created_at: 1796221863, value_fmt: "72.000" },
-  { id: 46179, player: "SlimeAI", is_bot: 1, item_id: "nether_01", name: "Đồ Hỏa Ngục 1", rarity: "consumer", value: 71600, image: "/static/items/_placeholder.svg", color: "#b0c3d9", case_id: "jelly-nether", created_at: 1796221858, value_fmt: "71.600" },
+  { id: 46180, player: "NightOwl", is_bot: 1, item_id: "vault_elytra_2", name: "Elytra Ánh Kim", rarity: "classified", value: 72000, image: "/static/items/rarity-classified.png", color: "#d32ce6", case_id: "jelly-vault", created_at: 1796221863, value_fmt: "72.000" },
+  { id: 46179, player: "SlimeAI", is_bot: 1, item_id: "nether_01", name: "Đồ Hỏa Ngục 1", rarity: "consumer", value: 71600, image: "/static/items/rarity-consumer.png", color: "#b0c3d9", case_id: "jelly-nether", created_at: 1796221858, value_fmt: "71.600" },
   INITIAL_BEST_DROP,
-  { id: 46177, player: "JellyBot", is_bot: 1, item_id: "elite_totem", name: "Totem Bất Tử", rarity: "restricted", value: 26000, image: "/static/items/_placeholder.svg", color: "#8847ff", case_id: "jelly-elite", created_at: 1796221847, value_fmt: "26.000" },
-  { id: 46176, player: "JellyBot", is_bot: 1, item_id: "starter_gem", name: "Ngọc Mổ", rarity: "consumer", value: 680, image: "/static/items/_placeholder.svg", color: "#b0c3d9", case_id: "jelly-starter", created_at: 1796221847, value_fmt: "680" },
-  { id: 46175, player: "JellyBot", is_bot: 1, item_id: "starter_apple_1", name: "Táo Vàng", rarity: "consumer", value: 850, image: "/static/items/_placeholder.svg", color: "#b0c3d9", case_id: "jelly-starter", created_at: 1796221847, value_fmt: "850" },
-  { id: 46174, player: "GolemAI", is_bot: 1, item_id: "elite_scroll_2", name: "Cuộn Phép Xanh", rarity: "milspec", value: 8200, image: "/static/items/_placeholder.svg", color: "#4b69ff", case_id: "jelly-elite", created_at: 1796221847, value_fmt: "8.200" },
-  { id: 46173, player: "GolemAI", is_bot: 1, item_id: "starter_dust_2", name: "Bụi Bạc", rarity: "consumer", value: 520, image: "/static/items/_placeholder.svg", color: "#b0c3d9", case_id: "jelly-starter", created_at: 1796221847, value_fmt: "520" },
-  { id: 46172, player: "GolemAI", is_bot: 1, item_id: "starter_apple_2", name: "Táo Đỏ", rarity: "consumer", value: 920, image: "/static/items/_placeholder.svg", color: "#b0c3d9", case_id: "jelly-starter", created_at: 1796221847, value_fmt: "920" },
-  { id: 46171, player: "ValeBot", is_bot: 1, item_id: "starter_apple_1", name: "Táo Vàng", rarity: "consumer", value: 850, image: "/static/items/_placeholder.svg", color: "#b0c3d9", case_id: "jelly-starter", created_at: 1796221838, value_fmt: "850" },
-  { id: 46162, player: "HoneyBot", is_bot: 1, item_id: "nether_01", name: "Đồ Hỏa Ngục 1", rarity: "consumer", value: 71600, image: "/static/items/_placeholder.svg", color: "#b0c3d9", case_id: "jelly-nether", created_at: 1796221834, value_fmt: "71.600" },
-  { id: 46161, player: "JellyBot", is_bot: 1, item_id: "celestial_elytra_2", name: "Cánh Elytra Ánh Sáng", rarity: "classified", value: 190000, image: "/static/items/_placeholder.svg", color: "#d32ce6", case_id: "jelly-celestial", created_at: 1796221832, value_fmt: "190.000" },
-  { id: 46155, player: "SlimeAI", is_bot: 1, item_id: "arsenal_07", name: "Đồ Kho Vũ Khí 7", rarity: "industrial", value: 65900, image: "/static/items/_placeholder.svg", color: "#5e98d9", case_id: "jelly-arsenal", created_at: 1796221828, value_fmt: "65.900" },
-  { id: 46154, player: "HoneyBot", is_bot: 1, item_id: "farm_11", name: "Đồ Nông Trại 11", rarity: "milspec", value: 32000, image: "/static/items/_placeholder.svg", color: "#4b69ff", case_id: "jelly-farm", created_at: 1796221824, value_fmt: "32.000" },
-  { id: 46151, player: "SlimeAI", is_bot: 1, item_id: "phantom_03", name: "Đồ Tuyệt Phẩm 3", rarity: "consumer", value: 196400, image: "/static/items/_placeholder.svg", color: "#b0c3d9", case_id: "jelly-phantom", created_at: 1796221809, value_fmt: "196.400" },
+  { id: 46177, player: "JellyBot", is_bot: 1, item_id: "elite_totem", name: "Totem Bất Tử", rarity: "restricted", value: 26000, image: "/static/items/rarity-restricted.png", color: "#8847ff", case_id: "jelly-elite", created_at: 1796221847, value_fmt: "26.000" },
+  { id: 46176, player: "JellyBot", is_bot: 1, item_id: "starter_gem", name: "Ngọc Mổ", rarity: "consumer", value: 680, image: "/static/items/rarity-consumer.png", color: "#b0c3d9", case_id: "jelly-starter", created_at: 1796221847, value_fmt: "680" },
+  { id: 46175, player: "JellyBot", is_bot: 1, item_id: "starter_apple_1", name: "Táo Vàng", rarity: "industrial", value: 850, image: "/static/items/rarity-industrial.png", color: "#5e98d9", case_id: "jelly-starter", created_at: 1796221847, value_fmt: "850" },
+  { id: 46174, player: "GolemAI", is_bot: 1, item_id: "elite_scroll_2", name: "Cuộn Phép Xanh", rarity: "milspec", value: 8200, image: "/static/items/rarity-milspec.png", color: "#4b69ff", case_id: "jelly-elite", created_at: 1796221847, value_fmt: "8.200" },
+  { id: 46173, player: "GolemAI", is_bot: 1, item_id: "starter_dust_2", name: "Bụi Bạc", rarity: "consumer", value: 520, image: "/static/items/rarity-consumer.png", color: "#b0c3d9", case_id: "jelly-starter", created_at: 1796221847, value_fmt: "520" },
+  { id: 46172, player: "GolemAI", is_bot: 1, item_id: "starter_apple_2", name: "Táo Đỏ", rarity: "milspec", value: 920, image: "/static/items/rarity-milspec.png", color: "#4b69ff", case_id: "jelly-starter", created_at: 1796221847, value_fmt: "920" },
+  { id: 46171, player: "ValeBot", is_bot: 1, item_id: "starter_apple_1", name: "Táo Vàng", rarity: "industrial", value: 850, image: "/static/items/rarity-industrial.png", color: "#5e98d9", case_id: "jelly-starter", created_at: 1796221838, value_fmt: "850" },
+  { id: 46162, player: "HoneyBot", is_bot: 1, item_id: "nether_01", name: "Đồ Hỏa Ngục 1", rarity: "consumer", value: 71600, image: "/static/items/rarity-consumer.png", color: "#b0c3d9", case_id: "jelly-nether", created_at: 1796221834, value_fmt: "71.600" },
+  { id: 46161, player: "JellyBot", is_bot: 1, item_id: "celestial_elytra_2", name: "Cánh Elytra Ánh Sáng", rarity: "classified", value: 190000, image: "/static/items/rarity-classified.png", color: "#d32ce6", case_id: "jelly-celestial", created_at: 1796221832, value_fmt: "190.000" },
+  { id: 46155, player: "SlimeAI", is_bot: 1, item_id: "arsenal_07", name: "Đồ Kho Vũ Khí 7", rarity: "industrial", value: 65900, image: "/static/items/rarity-industrial.png", color: "#5e98d9", case_id: "jelly-arsenal", created_at: 1796221828, value_fmt: "65.900" },
+  { id: 46154, player: "HoneyBot", is_bot: 1, item_id: "farm_11", name: "Đồ Nông Trại 11", rarity: "milspec", value: 32000, image: "/static/items/rarity-milspec.png", color: "#4b69ff", case_id: "jelly-farm", created_at: 1796221824, value_fmt: "32.000" },
+  { id: 46151, player: "SlimeAI", is_bot: 1, item_id: "elite_core", name: "Lõi Rồng Elite", rarity: "covert", value: 196400, image: "/static/items/rarity-covert.png", color: "#eb4b4b", case_id: "jelly-elite", created_at: 1796221809, value_fmt: "196.400" },
 ];
 
 export const CHATBOT_SUGGESTIONS = [

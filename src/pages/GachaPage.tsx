@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useApp } from "../context/AppContext";
 import {
@@ -7,6 +7,7 @@ import {
   JellyCase,
   RARITY_LABELS,
   formatCoin,
+  getRarityIcon,
 } from "../data/jellyvale";
 import { ChestPhase, VoxelChestScene } from "../components/three/VoxelChestScene";
 
@@ -17,23 +18,72 @@ const MODEL_PRESETS: { id: ChestVariant; label: string; caseId: string }[] = [
   { id: "candy", label: "Kẹo ngọt", caseId: "jelly-magic" },
 ];
 
+const REEL_LENGTH = 44;
+const REEL_WIN_INDEX = 34;
+const CARD_STEP = 134; // 124px card + 10px gap
+const CARD_HALF = 62;
+
+function buildReelStrip(pool: CaseItemPoolEntry[], winner?: CaseItemPoolEntry): CaseItemPoolEntry[] {
+  const safePool = pool.length ? pool : [];
+  if (!safePool.length) return [];
+  const totalWeight = safePool.reduce((s, p) => s + Math.max(1, p.chance), 0);
+  const pickWeighted = () => {
+    let r = Math.random() * totalWeight;
+    for (const entry of safePool) {
+      r -= Math.max(1, entry.chance);
+      if (r <= 0) return entry;
+    }
+    return safePool[safePool.length - 1];
+  };
+  const items: CaseItemPoolEntry[] = [];
+  for (let i = 0; i < REEL_LENGTH; i++) {
+    items.push(winner && i === REEL_WIN_INDEX ? winner : pickWeighted());
+  }
+  return items;
+}
+
 export function GachaPage() {
   const { caseId } = useParams<{ caseId?: string }>();
   const navigate = useNavigate();
   const { user, cases, openCase } = useApp();
 
-  const activeCase: JellyCase =
-    cases.find((c) => c.id === caseId) || cases[0];
+  const activeCase: JellyCase = cases.find((c) => c.id === caseId) || cases[0];
 
   const [phase, setPhase] = useState<ChestPhase>("idle");
   const [wonItem, setWonItem] = useState<CaseItemPoolEntry | null>(null);
   const [statusMsg, setStatusMsg] = useState("");
+  const [reelItems, setReelItems] = useState<CaseItemPoolEntry[]>(() =>
+    buildReelStrip(activeCase?.pool || []),
+  );
+  const [reelOffset, setReelOffset] = useState<number>(-CARD_HALF);
+  const [reelDurationMs, setReelDurationMs] = useState<number>(0);
+  const [highlightWin, setHighlightWin] = useState(false);
+
+  const timerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
     setPhase("idle");
     setWonItem(null);
     setStatusMsg("");
-  }, [activeCase.id]);
+    setHighlightWin(false);
+    setReelDurationMs(0);
+    setReelOffset(-CARD_HALF);
+    setReelItems(buildReelStrip(activeCase?.pool || []));
+  }, [activeCase?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  if (!activeCase) return null;
 
   const handleOpen = async (fast = false) => {
     if (!user) {
@@ -48,46 +98,60 @@ export function GachaPage() {
 
     setStatusMsg("");
     setWonItem(null);
+    setHighlightWin(false);
     setPhase("opening");
 
-    const delay = fast ? 380 : 1150;
-    const [res] = await Promise.all([
-      openCase(activeCase.id),
-      new Promise((resolve) => setTimeout(resolve, delay)),
-    ]);
+    const res = await openCase(activeCase.id);
     if (res.error || !res.wonItem) {
       setPhase("idle");
       setStatusMsg(res.error || "Không mở được rương.");
       return;
     }
-    setWonItem(res.wonItem);
-    setPhase("revealed");
+
+    const winner = res.wonItem;
+    const strip = buildReelStrip(activeCase.pool, winner);
+    const spinDuration = fast ? 650 : 3000;
+    const jitter = Math.round((Math.random() - 0.5) * 44);
+    const targetOffset = -(REEL_WIN_INDEX * CARD_STEP + CARD_HALF + jitter);
+
+    // Snap strip to start, then trigger kinetic CSS transition on next frame
+    setReelDurationMs(0);
+    setReelOffset(-CARD_HALF);
+    setReelItems(strip);
+
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        setReelDurationMs(spinDuration);
+        setReelOffset(targetOffset);
+      });
+    });
+
+    timerRef.current = window.setTimeout(() => {
+      setWonItem(winner);
+      setPhase("revealed");
+      setHighlightWin(true);
+      timerRef.current = null;
+    }, spinDuration + 60);
   };
 
   return (
     <main className="page" id="main">
       <div className="jv-two-col">
-        <section
-          style={{
-            background: "hsl(var(--surface-raised))",
-            border: "1px solid hsl(var(--border-subtle))",
-            borderRadius: "var(--radius)",
-            padding: "24px",
-            boxShadow: "var(--card-shadow)",
-          }}
-        >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+        <section className="jv-studio-panel">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
             <div>
               <p className="eyebrow" style={{ marginBottom: 4 }}>
-                <i /> {activeCase.themeTag}
+                <i /> {activeCase.themeTag} · Blender 3D Studio
               </p>
-              <h1 style={{ margin: 0, fontSize: "1.65rem" }}>{activeCase.name}</h1>
+              <h1 style={{ margin: 0, fontSize: "1.75rem" }}>{activeCase.name}</h1>
             </div>
             <span
               style={{
-                padding: "6px 12px",
+                padding: "7px 14px",
                 borderRadius: "999px",
                 background: "hsl(var(--surface-overlay))",
+                border: "1px solid hsl(var(--border-strong))",
+                fontFamily: "var(--font-mono)",
                 fontWeight: 700,
                 color: "hsl(var(--accent-text))",
               }}
@@ -106,7 +170,7 @@ export function GachaPage() {
                   key={preset.id}
                   to={`/case/${preset.caseId}`}
                   className={isSelected ? "cf-btn-primary" : "cf-btn-ghost"}
-                  style={{ padding: "5px 11px", fontSize: "0.78rem" }}
+                  style={{ padding: "5px 12px", fontSize: "0.78rem" }}
                 >
                   {preset.label}
                 </Link>
@@ -115,22 +179,50 @@ export function GachaPage() {
           </div>
 
           <div
-            style={{
-              marginTop: 12,
-              borderRadius: "16px",
-              background:
-                "radial-gradient(circle at 50% 45%, rgba(245, 158, 11, 0.14), rgba(15, 23, 42, 0.08))",
-              border: "1px solid hsl(var(--border-subtle))",
-              overflow: "hidden",
-            }}
+            className="jv-stage-3d"
+            data-phase={phase}
+            style={{ "--stage-accent": wonItem?.color || activeCase.accent } as React.CSSProperties}
           >
+            <span className="jv-3d-badge">
+              <i /> 360° Blender 3D ·{" "}
+              {phase === "opening" ? "Đang mở…" : phase === "revealed" ? "Đã mở khóa!" : "Kéo để xoay"}
+            </span>
             <VoxelChestScene
               variant={activeCase.chestVariant}
               accentColor={activeCase.accent}
               rewardColor={wonItem?.color}
               phase={phase}
-              height={340}
+              height={320}
             />
+          </div>
+
+          {/* Kinetic Case-Opening Reel synchronized with 3D Blender chest */}
+          <div className="jv-reel-shell" aria-label="Dải quay vật phẩm">
+            <div className="jv-reel-pointer" aria-hidden="true" />
+            <div
+              className="jv-reel-track"
+              style={{
+                transform: `translate3d(${reelOffset}px, 0, 0)`,
+                transition:
+                  reelDurationMs > 0
+                    ? `transform ${reelDurationMs}ms var(--motion-reel)`
+                    : "none",
+              }}
+            >
+              {reelItems.map((entry, idx) => (
+                <div
+                  key={`${entry.item_id}-${idx}`}
+                  className={`jv-reel-card ${highlightWin && idx === REEL_WIN_INDEX ? "is-winner" : ""}`}
+                  style={{ "--rc": entry.color } as React.CSSProperties}
+                >
+                  <span className="jv-reel-card-tag">{RARITY_LABELS[entry.rarity]}</span>
+                  <img src={getRarityIcon(entry.rarity)} alt="" loading="lazy" />
+                  <span className="jv-reel-card-name" title={entry.name}>
+                    {entry.name}
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
 
           {statusMsg && (
@@ -141,30 +233,39 @@ export function GachaPage() {
 
           {wonItem && phase === "revealed" && (
             <div
-              style={{
-                marginTop: 16,
-                padding: "14px 16px",
-                borderRadius: "12px",
-                border: `2px solid ${wonItem.color}`,
-                background: "hsl(var(--surface-overlay))",
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                gap: 12,
-              }}
+              className="jv-win-card"
+              style={{ "--rc": wonItem.color } as React.CSSProperties}
+              role="status"
+              aria-live="polite"
             >
-              <div>
-                <div style={{ fontSize: "0.78rem", color: wonItem.color, fontWeight: 700 }}>
-                  {RARITY_LABELS[wonItem.rarity]}
-                </div>
-                <strong style={{ fontSize: "1.1rem" }}>{wonItem.name}</strong>
-                <div style={{ fontSize: "0.88rem", color: "hsl(var(--text-muted))" }}>
-                  Giá trị: {formatCoin(wonItem.value)} Coin · Đã thêm vào Kỷ niệm
+              <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                <img
+                  className="jv-win-icon"
+                  src={getRarityIcon(wonItem.rarity)}
+                  alt=""
+                />
+                <div>
+                  <div style={{ fontSize: "0.78rem", color: wonItem.color, fontWeight: 800, letterSpacing: "0.06em", textTransform: "uppercase" }}>
+                    {RARITY_LABELS[wonItem.rarity]}
+                  </div>
+                  <strong style={{ fontSize: "1.2rem" }}>{wonItem.name}</strong>
+                  <div style={{ fontSize: "0.88rem", color: "hsl(var(--text-muted))" }}>
+                    Giá trị: <strong style={{ color: "hsl(var(--accent-text))" }}>{formatCoin(wonItem.value)} Coin</strong> · Đã thêm vào túi đồ
+                  </div>
                 </div>
               </div>
-              <Link className="cf-btn-ghost" to="/inventory">
-                Xem túi đồ
-              </Link>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  type="button"
+                  className="cf-btn-primary"
+                  onClick={() => handleOpen(false)}
+                >
+                  Mở tiếp
+                </button>
+                <Link className="cf-btn-ghost" to="/inventory">
+                  Xem túi đồ
+                </Link>
+              </div>
             </div>
           )}
 
@@ -190,37 +291,33 @@ export function GachaPage() {
           </div>
         </section>
 
-        <section
-          style={{
-            background: "hsl(var(--surface-raised))",
-            border: "1px solid hsl(var(--border-subtle))",
-            borderRadius: "var(--radius)",
-            padding: "20px",
-            boxShadow: "var(--card-shadow)",
-          }}
-        >
-          <h2 style={{ marginTop: 0, fontSize: "1.1rem" }}>Vật phẩm trong rương</h2>
+        <section className="jv-studio-panel" style={{ padding: 20 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 14 }}>
+            <h2 style={{ margin: 0, fontSize: "1.12rem" }}>Vật phẩm trong rương</h2>
+            <span style={{ fontFamily: "var(--font-mono)", fontSize: "0.76rem", color: "hsl(var(--text-muted))" }}>
+              {activeCase.pool.length} bậc · RTP 90%
+            </span>
+          </div>
           <div style={{ display: "grid", gap: 10 }}>
             {activeCase.pool.map((item) => (
               <div
                 key={item.item_id}
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  padding: "10px 12px",
-                  borderRadius: "10px",
-                  borderLeft: `4px solid ${item.color}`,
-                  background: "hsl(var(--surface-overlay))",
-                }}
+                className="jv-pool-item"
+                style={{ "--rc": item.color } as React.CSSProperties}
               >
-                <div>
-                  <div style={{ fontWeight: 600 }}>{item.name}</div>
-                  <div style={{ fontSize: "0.8rem", color: "hsl(var(--text-muted))" }}>
-                    {RARITY_LABELS[item.rarity]} · {item.chance}%
+                <img src={getRarityIcon(item.rarity)} alt="" loading="lazy" />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {item.name}
+                  </div>
+                  <div style={{ fontSize: "0.78rem", color: "hsl(var(--text-muted))" }}>
+                    <span style={{ color: item.color, fontWeight: 700 }}>{RARITY_LABELS[item.rarity]}</span> · {item.chance}%
+                  </div>
+                  <div className="jv-chance-bar" aria-hidden="true">
+                    <span style={{ width: `${Math.min(100, item.chance * 2.2)}%` }} />
                   </div>
                 </div>
-                <strong style={{ color: "hsl(var(--accent-text))" }}>
+                <strong style={{ color: "hsl(var(--accent-text))", fontFamily: "var(--font-mono)", fontSize: "0.88rem" }}>
                   {formatCoin(item.value)} Coin
                 </strong>
               </div>
@@ -229,58 +326,32 @@ export function GachaPage() {
         </section>
       </div>
 
-      <section style={{ marginTop: 32 }}>
-        <h2 style={{ marginBottom: 14 }}>Tất cả rương ({cases.length})</h2>
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))",
-            gap: 14,
-          }}
-        >
+      <section style={{ marginTop: 34 }}>
+        <h2 style={{ marginBottom: 16 }}>Tất cả rương ({cases.length})</h2>
+        <div className="jv-case-grid">
           {cases.map((c) => {
             const isActive = c.id === activeCase.id;
             return (
               <Link
                 key={c.id}
                 to={`/case/${c.id}`}
-                className="case-card"
-                style={{
-                  display: "block",
-                  padding: "16px",
-                  borderRadius: "14px",
-                  background: "hsl(var(--surface-raised))",
-                  border: isActive
-                    ? `2px solid ${c.accent}`
-                    : "1px solid hsl(var(--border-subtle))",
-                  textDecoration: "none",
-                  color: "inherit",
-                  boxShadow: "var(--card-shadow)",
-                }}
+                className={`jv-case-card ${isActive ? "is-active" : ""}`}
+                style={{ "--case-accent": c.accent } as React.CSSProperties}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  <img
-                    src={c.image}
-                    alt=""
-                    width={44}
-                    height={44}
-                    style={{ objectFit: "contain" }}
-                  />
-                  <div>
-                    <div style={{ fontWeight: 700 }}>{c.name}</div>
-                    <div style={{ fontSize: "0.82rem", color: "hsl(var(--text-muted))" }}>
-                      {c.itemCount} món
-                    </div>
-                  </div>
+                <div className="jv-case-card-img-wrap">
+                  <img src={c.image} alt="" loading="lazy" />
                 </div>
-                <div
-                  style={{
-                    marginTop: 12,
-                    fontWeight: 700,
-                    color: "hsl(var(--accent-text))",
-                  }}
-                >
-                  {c.priceFmt} Coin
+                <div>
+                  <div style={{ fontSize: "0.72rem", fontFamily: "var(--font-mono)", color: c.accent, fontWeight: 700, textTransform: "uppercase" }}>
+                    {c.themeTag} · {c.itemCount} món
+                  </div>
+                  <div style={{ fontWeight: 700, fontSize: "1.02rem", marginTop: 2 }}>{c.name}</div>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "auto", paddingTop: 6 }}>
+                  <strong style={{ color: "hsl(var(--accent-text))", fontFamily: "var(--font-mono)" }}>
+                    {c.priceFmt} Coin
+                  </strong>
+                  <span style={{ fontSize: "0.78rem", fontWeight: 700, opacity: 0.8 }}>Mở →</span>
                 </div>
               </Link>
             );
@@ -290,4 +361,3 @@ export function GachaPage() {
     </main>
   );
 }
-

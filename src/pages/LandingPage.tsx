@@ -1,13 +1,25 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApp } from "../context/AppContext";
-import { CASES as FALLBACK_CASES } from "../data/jellyvale";
+import { CASES as FALLBACK_CASES, ChestVariant } from "../data/jellyvale";
+import { VoxelChestScene } from "../components/three/VoxelChestScene";
+
+const HERO_CHESTS: { id: ChestVariant; label: string; accent: string; caseId: string }[] = [
+  { id: "royal", label: "Hoàng gia", accent: "#fbbf24", caseId: "jelly-jackpot" },
+  { id: "ocean", label: "Đại dương", accent: "#38bdf8", caseId: "jelly-celestial" },
+  { id: "nature", label: "Thiên nhiên", accent: "#34d399", caseId: "jelly-farm" },
+  { id: "candy", label: "Kẹo ngọt", accent: "#f472b6", caseId: "jelly-magic" },
+];
 
 export function LandingPage() {
   const { user, cases, serverStats } = useApp();
   const displayCases = cases.length ? cases : FALLBACK_CASES;
   const videoRef = useRef<HTMLVideoElement>(null);
   const [muted, setMuted] = useState(true);
+  const [stageMode, setStageMode] = useState<"3d" | "video">("3d");
+  const [heroChest, setHeroChest] = useState<ChestVariant>("royal");
+
+  const currentHero = HERO_CHESTS.find((h) => h.id === heroChest) || HERO_CHESTS[0];
 
   useEffect(() => {
     const vid = videoRef.current;
@@ -18,7 +30,7 @@ export function LandingPage() {
     };
     document.addEventListener("visibilitychange", onVis);
     return () => document.removeEventListener("visibilitychange", onVis);
-  }, []);
+  }, [stageMode]);
 
   const toggleMute = () => {
     setMuted((prev) => {
@@ -52,13 +64,13 @@ export function LandingPage() {
               <span className="lp-h1-sub">Một món đồ thật trong túi.</span>
             </h1>
             <p className="lp-lead">
-              JellyVale quay rương ngay trên server Minecraft của bạn. Tiền nằm trong
-              ExcellentEconomy, đồ nằm trong túi — bán lại, nâng cấp, hoặc rút thẳng vào game bằng
-              lệnh <code>nexo give</code>.
+              JellyVale quay rương ngay trên server Minecraft của bạn với mô hình 3D dựng từ
+              Blender. Tiền nằm trong ExcellentEconomy, đồ nằm trong túi — bán lại, nâng cấp, hoặc
+              rút thẳng vào game bằng lệnh <code>nexo give</code>.
             </p>
             <div className="lp-actions">
-              <Link className="cf-btn-primary lp-btn-lg" to={targetPath("/gacha")}>
-                Xem các rương
+              <Link className="cf-btn-primary lp-btn-lg" to={targetPath(`/case/${currentHero.caseId}`)}>
+                Mở rương 3D ngay
               </Link>
               {!user && (
                 <Link className="cf-btn-ghost lp-btn-lg" to="/login?next=%2Fgacha">
@@ -71,44 +83,93 @@ export function LandingPage() {
             </p>
           </div>
 
-          <div className="lp-stage">
-            <video
-              ref={videoRef}
-              className="lp-video"
-              src="/static/media/landing-loop.mp4"
-              poster="/static/media/landing-poster.jpg"
-              autoPlay
-              muted={muted}
-              loop
-              playsInline
-              preload="auto"
-              aria-label="Video giới thiệu JellyVale"
-            />
-            <div className="lp-video-veil" aria-hidden="true" />
-            <div className="lp-rays" aria-hidden="true" />
-            <button
-              type="button"
-              onClick={toggleMute}
-              aria-label={muted ? "Bật âm thanh video" : "Tắt âm thanh video"}
-              title={muted ? "Bật âm thanh video" : "Tắt âm thanh video"}
-              style={{
-                position: "absolute",
-                right: 12,
-                bottom: 12,
-                zIndex: 3,
-                padding: "6px 10px",
-                borderRadius: 8,
-                border: "1px solid rgba(255,255,255,0.28)",
-                background: "rgba(15, 23, 42, 0.72)",
-                color: "#fff",
-                fontSize: "0.8rem",
-                fontWeight: 600,
-                cursor: "pointer",
-                backdropFilter: "blur(6px)",
-              }}
-            >
-              {muted ? "🔇 Bật tiếng" : "🔊 Đang bật tiếng"}
-            </button>
+          <div
+            className="lp-stage"
+            style={{
+              minHeight: 360,
+              background:
+                stageMode === "3d"
+                  ? `radial-gradient(ellipse 70% 60% at 50% 44%, color-mix(in srgb, ${currentHero.accent} 26%, transparent), rgba(11, 15, 28, 0.92))`
+                  : undefined,
+            }}
+          >
+            <div className="lp-stage-controls">
+              <button
+                type="button"
+                className={`lp-stage-pill ${stageMode === "3d" ? "is-active" : ""}`}
+                onClick={() => setStageMode("3d")}
+              >
+                ✦ 3D Blender
+              </button>
+              <button
+                type="button"
+                className={`lp-stage-pill ${stageMode === "video" ? "is-active" : ""}`}
+                onClick={() => setStageMode("video")}
+              >
+                ▶ Video
+              </button>
+            </div>
+
+            {stageMode === "3d" ? (
+              <>
+                <span className="jv-3d-badge" style={{ "--stage-accent": currentHero.accent } as React.CSSProperties}>
+                  <i /> Kéo xoay 360°
+                </span>
+                <VoxelChestScene
+                  variant={currentHero.id}
+                  accentColor={currentHero.accent}
+                  phase="idle"
+                  height={360}
+                />
+                <div className="lp-chest-bar">
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    {HERO_CHESTS.map((ch) => (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        className={`lp-stage-pill ${heroChest === ch.id ? "is-active" : ""}`}
+                        onClick={() => setHeroChest(ch.id)}
+                      >
+                        {ch.label}
+                      </button>
+                    ))}
+                  </div>
+                  <Link
+                    to={targetPath(`/case/${currentHero.caseId}`)}
+                    style={{ color: "#fbbf24", fontSize: "0.78rem", fontWeight: 700 }}
+                  >
+                    Mở rương này →
+                  </Link>
+                </div>
+              </>
+            ) : (
+              <>
+                <video
+                  ref={videoRef}
+                  className="lp-video"
+                  src="/static/media/landing-loop.mp4"
+                  poster="/static/media/landing-poster.jpg"
+                  autoPlay
+                  muted={muted}
+                  loop
+                  playsInline
+                  preload="auto"
+                  aria-label="Video giới thiệu JellyVale"
+                />
+                <div className="lp-video-veil" aria-hidden="true" />
+                <div className="lp-rays" aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={toggleMute}
+                  aria-label={muted ? "Bật âm thanh video" : "Tắt âm thanh video"}
+                  title={muted ? "Bật âm thanh video" : "Tắt âm thanh video"}
+                  className="lp-stage-pill"
+                  style={{ position: "absolute", right: 12, bottom: 12, zIndex: 5 }}
+                >
+                  {muted ? "🔇 Bật tiếng" : "🔊 Đang bật tiếng"}
+                </button>
+              </>
+            )}
           </div>
         </div>
       </section>
@@ -135,6 +196,36 @@ export function LandingPage() {
       </section>
 
       <section className="lp-block">
+        <h2>Bộ sưu tập rương 3D</h2>
+        <div className="jv-case-grid">
+          {displayCases.slice(0, 8).map((c) => (
+            <Link
+              key={c.id}
+              to={targetPath(`/case/${c.id}`)}
+              className="jv-case-card"
+              style={{ "--case-accent": c.accent } as React.CSSProperties}
+            >
+              <div className="jv-case-card-img-wrap">
+                <img src={c.image} alt="" loading="lazy" />
+              </div>
+              <div>
+                <div style={{ fontSize: "0.72rem", fontFamily: "var(--font-mono)", color: c.accent, fontWeight: 700, textTransform: "uppercase" }}>
+                  {c.themeTag} · {c.itemCount} món
+                </div>
+                <div style={{ fontWeight: 700, fontSize: "1.02rem", marginTop: 2 }}>{c.name}</div>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "auto", paddingTop: 6 }}>
+                <strong style={{ color: "hsl(var(--accent-text))", fontFamily: "var(--font-mono)" }}>
+                  {c.priceFmt} Coin
+                </strong>
+                <span style={{ fontSize: "0.78rem", fontWeight: 700 }}>Mở →</span>
+              </div>
+            </Link>
+          ))}
+        </div>
+      </section>
+
+      <section className="lp-block">
         <h2>Cách chơi</h2>
         <ol className="lp-steps">
           <li>
@@ -152,8 +243,8 @@ export function LandingPage() {
             <div>
               <h3>Chọn rương và quay</h3>
               <p>
-                Coin trừ ngay trong game trước khi rương mở. Món trúng thắng nằm trong túi đồ của
-                bạn, kèm ảnh và tỉ lệ trúng thật.
+                Coin trừ ngay trong game trước khi rương mở. Món trúng nằm trong túi đồ của bạn, kèm
+                biểu tượng 3D theo độ hiếm và tỉ lệ trúng thật.
               </p>
             </div>
           </li>
@@ -176,16 +267,16 @@ export function LandingPage() {
           <Link className="lp-mode" to={targetPath("/roulette")}>
             <h3>Coinflip Roulette</h3>
             <p>
-              Đoán Ngôi Làng, Steve hay Pillager. Mỗi vòng có hash commit trước khi quay để kiểm
-              chứng kết quả.
+              Đoán Ngôi Làng, Steve hay Pillager cùng đồng xu 3D Blender. Mỗi vòng có hash commit
+              trước khi quay để kiểm chứng kết quả.
             </p>
             <span className="lp-mode-cta">Vào vòng quay</span>
           </Link>
           <Link className="lp-mode" to={targetPath("/battles")}>
             <h3>Case Battle</h3>
             <p>
-              Ngồi vào bàn với bot. Người tổng đồ cao hơn thắng và mang hết đồ về. Tối đa 30 vòng
-              mỗi trận.
+              Đấu mở rương 1v1 trực diện với bot. Người tổng giá trị đồ cao hơn thắng và mang hết đồ
+              về túi.
             </p>
             <span className="lp-mode-cta">Tạo trận</span>
           </Link>
@@ -266,4 +357,3 @@ export function LandingPage() {
     </main>
   );
 }
-
