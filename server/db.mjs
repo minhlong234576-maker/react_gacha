@@ -844,12 +844,21 @@ export function claimBonusTx(username) {
 }
 
 const ALLOWED_FRAMES = new Set([
+  "fire",
+  "naruto",
+  "jjk",
+  "onepiece",
+  "conan",
+  "doraemon",
+  "gundam",
+  "hellokitty",
+  "demonslayer",
+  "dragonball",
+  "sakura",
   "royal",
   "nature",
   "ocean",
   "candy",
-  "hellokitty",
-  "jjk",
   "polaroid",
 ]);
 const ALLOWED_MEDIA_TYPES = new Set(["image", "video", "embed"]);
@@ -899,7 +908,7 @@ function seedMemoriesIfEmpty() {
     "/static/cases/chest-royal.png",
     "image/png",
     "",
-    "candy",
+    "fire",
     "gacha,jackpot,3d",
     31,
     now - 3600_000,

@@ -27,13 +27,23 @@ const FRAME_STYLES: {
   icon: string;
   accent: string;
   overlay: string | null;
+  animated?: boolean;
 }[] = [
+  { id: "fire", label: "Lửa Động 3D", icon: "🔥", accent: "#ff6b00", overlay: "/static/frames/frame-fire-anim.webp?v=4x3", animated: true },
+  { id: "naruto", label: "Naruto", icon: "🍥", accent: "#ff7a00", overlay: "/static/frames/frame-naruto.webp", animated: true },
+  { id: "jjk", label: "Jujutsu Kaisen", icon: "⚡", accent: "#a855f7", overlay: "/static/frames/frame-jjk_anim.webp", animated: true },
+  { id: "onepiece", label: "One Piece", icon: "🏴‍☠️", accent: "#fbbf24", overlay: "/static/frames/frame-onepiece.webp", animated: true },
+  { id: "conan", label: "Conan", icon: "🔎", accent: "#38bdf8", overlay: "/static/frames/frame-conan.webp", animated: true },
+  { id: "doraemon", label: "Doraemon", icon: "🔔", accent: "#0ea5e9", overlay: "/static/frames/frame-doraemon.webp", animated: true },
+  { id: "gundam", label: "Gundam", icon: "🤖", accent: "#ec4899", overlay: "/static/frames/frame-gundam.webp", animated: true },
+  { id: "hellokitty", label: "Hello Kitty", icon: "🎀", accent: "#ff5c97", overlay: "/static/frames/frame-hellokitty_anim.webp", animated: true },
+  { id: "demonslayer", label: "Demon Slayer", icon: "⚔️", accent: "#10b981", overlay: "/static/frames/frame-demonslayer.webp", animated: true },
+  { id: "dragonball", label: "Dragon Ball", icon: "🐉", accent: "#facc15", overlay: "/static/frames/frame-dragonball.webp", animated: true },
+  { id: "sakura", label: "Sakura", icon: "🌸", accent: "#e879f9", overlay: "/static/frames/frame-sakura.webp", animated: true },
   { id: "royal", label: "Hoàng Gia", icon: "👑", accent: "#fbbf24", overlay: "/static/frames/frame-royal.png" },
   { id: "nature", label: "Thiên Nhiên", icon: "🌿", accent: "#34d399", overlay: "/static/frames/frame-nature.png" },
   { id: "ocean", label: "Đại Dương", icon: "🌊", accent: "#38bdf8", overlay: "/static/frames/frame-ocean.png" },
   { id: "candy", label: "Kẹo Ngọt", icon: "🍬", accent: "#f472b6", overlay: "/static/frames/frame-candy.png" },
-  { id: "hellokitty", label: "Hello Kitty", icon: "🎀", accent: "#ff5c97", overlay: "/static/frames/frame-hellokitty.png" },
-  { id: "jjk", label: "Jujutsu Kaisen", icon: "⚡", accent: "#a855f7", overlay: "/static/frames/frame-jjk.png" },
   { id: "polaroid", label: "Polaroid", icon: "📷", accent: "#e2e8f0", overlay: null },
 ];
 
@@ -88,10 +98,11 @@ function FramedMedia({
 }) {
   const info = getFrameInfo(frameStyle);
   const isPolaroid = frameStyle === "polaroid";
+  const isAnimated = Boolean(info.animated);
 
   return (
     <div
-      className={`mem-frame-wrap ${isPolaroid ? "is-polaroid" : ""}`}
+      className={`mem-frame-wrap ${isPolaroid ? "is-polaroid" : ""} ${isAnimated ? "is-fire-anim" : ""}`}
       onClick={onClick}
       role={onClick ? "button" : undefined}
       tabIndex={onClick ? 0 : undefined}
@@ -169,7 +180,7 @@ export function MemoriesPage() {
   const [errMsg, setErrMsg] = useState("");
 
   // Hero 3D showcase state
-  const [heroFrame, setHeroFrame] = useState<MemoryFrameStyle>("royal");
+  const [heroFrame, setHeroFrame] = useState<MemoryFrameStyle>("fire");
   const [featuredImage, setFeaturedImage] = useState<string>("/static/media/landing-poster.jpg");
 
   // Filter / search / sort state
@@ -187,7 +198,7 @@ export function MemoriesPage() {
   const [title, setTitle] = useState("");
   const [caption, setCaption] = useState("");
   const [tags, setTags] = useState("");
-  const [frameStyle, setFrameStyle] = useState<MemoryFrameStyle>("royal");
+  const [frameStyle, setFrameStyle] = useState<MemoryFrameStyle>("fire");
   const [dragOver, setDragOver] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -496,13 +507,38 @@ export function MemoriesPage() {
             style={{ "--stage-accent": heroInfo.accent, marginTop: 0 } as React.CSSProperties}
           >
             <span className="jv-3d-badge">
-              <i /> Khung 3D Blender · {heroInfo.label} · Kéo xoay 360°
+              <i />{" "}
+              {heroInfo.animated
+                ? `Khung Động 3D Blender · ${heroInfo.label} · Seamless Loop`
+                : `Khung 3D Blender · ${heroInfo.label} · Kéo xoay 360°`}
             </span>
-            <VoxelMemoryFrameScene
-              frameStyle={heroFrame}
-              imageUrl={featuredImage}
-              height={295}
-            />
+            {heroInfo.animated ? (
+              <div
+                style={{
+                  height: 310,
+                  display: "grid",
+                  placeItems: "center",
+                  padding: "28px 14px 14px",
+                  background: `radial-gradient(circle at 50% 50%, color-mix(in srgb, ${heroInfo.accent} 24%, transparent), rgba(9, 11, 18, 0.94))`,
+                }}
+              >
+                <div style={{ width: "min(352px, 100%)" }}>
+                  <FramedMedia
+                    frameStyle={heroFrame}
+                    mediaType="image"
+                    mediaUrl={featuredImage}
+                    title={`Khung ${heroInfo.label}`}
+                    author="JellyVale"
+                  />
+                </div>
+              </div>
+            ) : (
+              <VoxelMemoryFrameScene
+                frameStyle={heroFrame}
+                imageUrl={featuredImage}
+                height={310}
+              />
+            )}
           </div>
           <div className="jv-chip-row" style={{ justifyContent: "center" }}>
             {FRAME_STYLES.map((f) => (

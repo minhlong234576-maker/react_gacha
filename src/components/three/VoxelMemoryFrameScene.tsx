@@ -4,12 +4,21 @@ import { Float, OrbitControls, Sparkles, useGLTF } from "@react-three/drei";
 import * as THREE from "three";
 
 export type MemoryFrameStyle =
+  | "fire"
+  | "naruto"
+  | "jjk"
+  | "onepiece"
+  | "conan"
+  | "doraemon"
+  | "gundam"
+  | "hellokitty"
+  | "demonslayer"
+  | "dragonball"
+  | "sakura"
   | "royal"
   | "nature"
   | "ocean"
   | "candy"
-  | "hellokitty"
-  | "jjk"
   | "polaroid";
 
 const FRAME_GLB = "/static/models/memory-frame.glb";
@@ -19,12 +28,21 @@ const FRAME_THEME_COLORS: Record<
   MemoryFrameStyle,
   { outer: string; inner: string; corner: string; gem: string }
 > = {
+  fire: { outer: "#592b12", inner: "#f59e0b", corner: "#fbbf24", gem: "#ff4d00" },
+  naruto: { outer: "#241f29", inner: "#ff6a00", corner: "#ff7a00", gem: "#00d4ff" },
+  jjk: { outer: "#12101c", inner: "#a855f7", corner: "#334155", gem: "#22d3ee" },
+  onepiece: { outer: "#572f14", inner: "#fbbf24", corner: "#f59e0b", gem: "#06b6d4" },
+  conan: { outer: "#14265c", inner: "#ef4444", corner: "#d1dce8", gem: "#38bdf8" },
+  doraemon: { outer: "#0a8ef0", inner: "#ef4444", corner: "#f8fafc", gem: "#facc15" },
+  gundam: { outer: "#dbe4f4", inner: "#dc2626", corner: "#1f57db", gem: "#ec4899" },
+  hellokitty: { outer: "#f472b6", inner: "#fff5f9", corner: "#ffffff", gem: "#e11d48" },
+  demonslayer: { outer: "#0d2e24", inner: "#10b981", corner: "#14bd75", gem: "#ff3b00" },
+  dragonball: { outer: "#eb570a", inner: "#facc15", corner: "#f5c71a", gem: "#38bdf8" },
+  sakura: { outer: "#4d2417", inner: "#f472b6", corner: "#7c2aa3", gem: "#ec4899" },
   royal: { outer: "#2d1647", inner: "#f5b828", corner: "#f5b828", gem: "#ef234e" },
   nature: { outer: "#4c2f18", inner: "#c79e38", corner: "#bd9433", gem: "#1ad975" },
   ocean: { outer: "#0f3a57", inner: "#bddff9", corner: "#b2d9f5", gem: "#1ad9ff" },
   candy: { outer: "#db5ca3", inner: "#facc94", corner: "#f8c28a", gem: "#59f0fa" },
-  hellokitty: { outer: "#f472b6", inner: "#fff5f9", corner: "#ffffff", gem: "#e11d48" },
-  jjk: { outer: "#12101c", inner: "#a855f7", corner: "#334155", gem: "#22d3ee" },
   polaroid: { outer: "#f1f5f9", inner: "#e2e8f0", corner: "#cbd5e1", gem: "#38bdf8" },
 };
 

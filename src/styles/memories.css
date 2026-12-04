@@ -208,6 +208,12 @@
   opacity: 0.85;
 }
 
+/* Animated 3D Blender Fire Frame (640x480 4:3 exact match with all other Memories frames) */
+.mem-frame-wrap.is-fire-anim .mem-frame-overlay {
+  object-fit: fill;
+  filter: drop-shadow(0 4px 12px rgba(255, 110, 20, 0.35));
+}
+
 /* Polaroid Museum Mat variant (classic tactile paper frame) */
 .mem-frame-wrap.is-polaroid {
   background: #f8fafc;
