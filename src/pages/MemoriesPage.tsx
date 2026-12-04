@@ -857,7 +857,18 @@ export function MemoriesPage() {
                 </div>
 
                 <div className="mem-card-footer">
-                  <span style={{ fontSize: "0.8rem", fontWeight: 700 }}>@{item.author}</span>
+                  <Link
+                    to={`/profile/${encodeURIComponent(item.author)}`}
+                    style={{
+                      fontSize: "0.8rem",
+                      fontWeight: 700,
+                      color: "inherit",
+                      textDecoration: "none",
+                    }}
+                    title={`Xem hồ sơ @${item.author}`}
+                  >
+                    @{item.author}
+                  </Link>
                   <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
                     <button
                       type="button"
@@ -952,7 +963,13 @@ export function MemoriesPage() {
 
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
               <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-                <strong>@{activeLightbox.author}</strong>
+                <Link
+                  to={`/profile/${encodeURIComponent(activeLightbox.author)}`}
+                  onClick={() => setActiveLightboxId(null)}
+                  style={{ fontWeight: 800, color: "inherit", textDecoration: "none" }}
+                >
+                  @{activeLightbox.author}
+                </Link>
                 <span style={{ fontSize: "0.8rem", color: "hsl(var(--text-muted))" }}>
                   {formatDateVi(activeLightbox.createdAt)}
                 </span>

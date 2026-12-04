@@ -14,6 +14,10 @@ import { UpgradePage } from "./pages/UpgradePage";
 import { BonusPage } from "./pages/BonusPage";
 import { InventoryPage } from "./pages/InventoryPage";
 import { MemoriesPage } from "./pages/MemoriesPage";
+import { ChatPage } from "./pages/ChatPage";
+import { ProfilePage } from "./pages/ProfilePage";
+import { MusicPage } from "./pages/MusicPage";
+import { BuildersPage } from "./pages/BuildersPage";
 import { AdminPage } from "./pages/AdminPage";
 
 export function App() {
@@ -36,6 +40,11 @@ export function App() {
           <Route path="/bonus" element={<BonusPage />} />
           <Route path="/inventory" element={<InventoryPage />} />
           <Route path="/memories" element={<MemoriesPage />} />
+          <Route path="/chat" element={<ChatPage />} />
+          <Route path="/music" element={<MusicPage />} />
+          <Route path="/builders" element={<BuildersPage />} />
+          <Route path="/profile" element={<ProfilePage />} />
+          <Route path="/profile/:username" element={<ProfilePage />} />
           <Route path="/admin" element={<AdminPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

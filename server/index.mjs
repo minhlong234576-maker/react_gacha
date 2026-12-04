@@ -6,17 +6,42 @@ import {
   ApiError,
   DB_PATH,
   addItemToCaseTx,
+  addMusicTrack,
+  applyToBuildJob,
+  assertChatRoomAccess,
+  cancelBuildJob,
   claimBonusTx,
+  completeBuildJobTx,
+  createBuildJob,
+  createChatEmote,
+  createChatMessage,
   createMemoryEntry,
+  createPrivateChatRoom,
+  decideBuildApplication,
+  deleteChatEmote,
+  deleteChatMessage,
   deleteMemoryEntry,
+  deleteMusicTrack,
   getAdminAuditLogs,
   getCases,
   getDrops,
+  getOrCreateDmRoom,
   getPlayerState,
+  getPublicProfile,
+  inviteUserToPrivateRoom,
+  joinPrivateRoomByCode,
   listAllPlayers,
+  listBuildJobs,
+  listChatEmotes,
+  listChatMessages,
+  listChatRoomsForUser,
+  listChatUsers,
+  listCommunityProfiles,
   listMemories,
+  listMusicTracks,
   logAdminAction,
   openCaseTx,
+  parseMusicLink,
   playBattleTx,
   removeItemFromCaseTx,
   sellAllInventoryTx,
@@ -25,7 +50,9 @@ import {
   syncPlayerFromRemote,
   toggleMemoryLike,
   updateCasePriceTx,
+  updatePlayerProfile,
   upgradeItemsTx,
+  withdrawBuildApplication,
   withdrawInventoryTx,
 } from "./db.mjs";
 import {
@@ -46,7 +73,68 @@ const SESSION_SECRET =
   crypto.createHash("sha256").update(process.env.PIKAMC_API_KEY || "jv_dev_secret").digest("hex");
 const COOKIE_NAME = "jv_session";
 const UPLOAD_DIR = path.resolve(path.dirname(DB_PATH), "uploads", "memories");
+const CHAT_UPLOAD_DIR = path.resolve(path.dirname(DB_PATH), "uploads", "chat");
+const EMOTE_UPLOAD_DIR = path.resolve(path.dirname(DB_PATH), "uploads", "emotes");
+const BLUEPRINT_UPLOAD_DIR = path.resolve(path.dirname(DB_PATH), "uploads", "blueprints");
+const AVATAR_UPLOAD_DIR = path.resolve(path.dirname(DB_PATH), "uploads", "avatars");
+const BANNER_UPLOAD_DIR = path.resolve(path.dirname(DB_PATH), "uploads", "banners");
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB for photos & videos
+const MAX_CHAT_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB for chat photos & videos
+const MAX_EMOTE_BYTES = 5 * 1024 * 1024; // 5 MB for custom static/animated emotes
+const MAX_BLUEPRINT_BYTES = 15 * 1024 * 1024; // 15 MB for house blueprint images
+const MAX_AVATAR_BYTES = 10 * 1024 * 1024; // 10 MB for profile avatars
+const MAX_BANNER_BYTES = 20 * 1024 * 1024; // 20 MB for profile banners (supports animated GIFs)
+
+const sseClients = new Map();
+
+function broadcastChatEvent(eventName, payload, recipients = null) {
+  const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+  if (recipients === null) {
+    for (const sockets of sseClients.values()) {
+      for (const clientRes of sockets) {
+        try {
+          clientRes.write(frame);
+        } catch {
+          /* ignore broken pipe */
+        }
+      }
+    }
+    return;
+  }
+  const targetKeys = new Set(recipients.map((u) => String(u || "").toLowerCase()).filter(Boolean));
+  for (const key of targetKeys) {
+    const sockets = sseClients.get(key);
+    if (!sockets) continue;
+    for (const clientRes of sockets) {
+      try {
+        clientRes.write(frame);
+      } catch {
+        /* ignore broken pipe */
+      }
+    }
+  }
+}
+
+const AVATAR_EXT_MIME = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".avif": "image/avif",
+  ".bmp": "image/bmp",
+  ".svg": "image/svg+xml",
+};
+
+const AVATAR_MIME_EXT = {
+  "image/png": ".png",
+  "image/jpeg": ".jpg",
+  "image/webp": ".webp",
+  "image/gif": ".gif",
+  "image/avif": ".avif",
+  "image/bmp": ".bmp",
+  "image/svg+xml": ".svg",
+};
 
 const MEDIA_EXT_MIME = {
   ".png": "image/png",
@@ -137,14 +225,20 @@ function normalizeExternalMedia(rawUrl, preferredType) {
   return { mediaUrl: trimmed, mediaType: preferredType || "image" };
 }
 
-function serveMemoryMediaFile(req, res, rawName) {
-  const safeName = path.basename(decodeURIComponent(rawName || ""));
-  if (!safeName || safeName !== rawName || safeName.includes("..")) {
+function serveStreamedMediaFile(req, res, baseDir, rawName, notFoundMsg = "Không tìm thấy tệp media.") {
+  let decoded = "";
+  try {
+    decoded = decodeURIComponent(rawName || "");
+  } catch {
     return sendJson(res, 400, { error: { code: "INVALID_PATH", message: "Tên tệp không hợp lệ." } });
   }
-  const fullPath = path.join(UPLOAD_DIR, safeName);
+  const safeName = path.basename(decoded);
+  if (!safeName || safeName !== decoded || safeName.includes("..")) {
+    return sendJson(res, 400, { error: { code: "INVALID_PATH", message: "Tên tệp không hợp lệ." } });
+  }
+  const fullPath = path.join(baseDir, safeName);
   if (!fs.existsSync(fullPath)) {
-    return sendJson(res, 404, { error: { code: "NOT_FOUND", message: "Không tìm thấy tệp media." } });
+    return sendJson(res, 404, { error: { code: "NOT_FOUND", message: notFoundMsg } });
   }
 
   const stat = fs.statSync(fullPath);
@@ -185,8 +279,8 @@ function serveMemoryMediaFile(req, res, rawName) {
   return fs.createReadStream(fullPath).pipe(res);
 }
 
-async function handleMemoryFileUpload(req) {
-  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+async function handleRawMediaUpload(req, { dir, prefix, maxBytes, maxLabel, urlPrefix }) {
+  fs.mkdirSync(dir, { recursive: true });
   const rawContentType = String(req.headers["content-type"] || "")
     .split(";")[0]
     .trim()
@@ -210,8 +304,8 @@ async function handleMemoryFileUpload(req) {
   const mediaType =
     VIDEO_EXTS.has(ext) || rawContentType.startsWith("video/") ? "video" : "image";
   const mimeType = rawContentType || MEDIA_EXT_MIME[ext] || "application/octet-stream";
-  const savedName = `mem_${Date.now()}_${crypto.randomBytes(5).toString("hex")}${ext}`;
-  const fullPath = path.join(UPLOAD_DIR, savedName);
+  const savedName = `${prefix}_${Date.now()}_${crypto.randomBytes(5).toString("hex")}${ext}`;
+  const fullPath = path.join(dir, savedName);
 
   let total = 0;
   await new Promise((resolve, reject) => {
@@ -220,11 +314,11 @@ async function handleMemoryFileUpload(req) {
     req.on("data", (chunk) => {
       if (aborted) return;
       total += chunk.length;
-      if (total > MAX_UPLOAD_BYTES) {
+      if (total > maxBytes) {
         aborted = true;
         out.destroy();
         fs.unlink(fullPath, () => {});
-        reject(new ApiError(413, "PAYLOAD_TOO_LARGE", "Tệp quá lớn (tối đa 100 MB)."));
+        reject(new ApiError(413, "PAYLOAD_TOO_LARGE", `Tệp quá lớn (tối đa ${maxLabel}).`));
         return;
       }
       out.write(chunk);
@@ -252,8 +346,144 @@ async function handleMemoryFileUpload(req) {
 
   return {
     fileName: savedName,
-    mediaUrl: `/api/memories/media/${encodeURIComponent(savedName)}`,
+    mediaUrl: `${urlPrefix}/${encodeURIComponent(savedName)}`,
     mediaType,
+    mimeType,
+    size: total,
+  };
+}
+
+function serveProfileImageFile(req, res, rawName, baseDir, notFoundMsg) {
+  let decoded = "";
+  try {
+    decoded = decodeURIComponent(rawName || "");
+  } catch {
+    return sendJson(res, 400, { error: { code: "INVALID_PATH", message: "Tên tệp không hợp lệ." } });
+  }
+  const safeName = path.basename(decoded);
+  if (!safeName || safeName !== decoded || safeName.includes("..")) {
+    return sendJson(res, 400, { error: { code: "INVALID_PATH", message: "Tên tệp không hợp lệ." } });
+  }
+  const fullPath = path.join(baseDir, safeName);
+  if (!fs.existsSync(fullPath)) {
+    return sendJson(res, 404, { error: { code: "NOT_FOUND", message: notFoundMsg } });
+  }
+  const stat = fs.statSync(fullPath);
+  const ext = path.extname(safeName).toLowerCase();
+  const contentType = AVATAR_EXT_MIME[ext] || "application/octet-stream";
+  const headers = {
+    "Content-Type": contentType,
+    "Content-Length": stat.size,
+    "Cache-Control": "public, max-age=31536000, immutable",
+    "X-Content-Type-Options": "nosniff",
+  };
+  if (ext === ".svg") {
+    headers["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'";
+  }
+  res.writeHead(200, headers);
+  return fs.createReadStream(fullPath).pipe(res);
+}
+
+async function handleProfileImageUpload(
+  req,
+  { dir, prefix, maxBytes, maxLabel, routePrefix, allowGif = true },
+) {
+  fs.mkdirSync(dir, { recursive: true });
+  const rawContentType = String(req.headers["content-type"] || "")
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
+  const rawNameHeader = decodeURIComponent(String(req.headers["x-file-name"] || prefix));
+  const origExt = path.extname(path.basename(rawNameHeader)).toLowerCase();
+
+  if (!allowGif && (rawContentType === "image/gif" || origExt === ".gif")) {
+    throw new ApiError(
+      400,
+      "UNSUPPORTED_MEDIA",
+      "Ảnh đại diện chỉ hỗ trợ ảnh tĩnh (PNG, JPG, WebP, AVIF, BMP, SVG), không hỗ trợ ảnh GIF.",
+    );
+  }
+
+  let ext = origExt && AVATAR_EXT_MIME[origExt] ? origExt : AVATAR_MIME_EXT[rawContentType] || "";
+  if (!ext) {
+    if (rawContentType.startsWith("image/")) ext = ".png";
+    else {
+      throw new ApiError(
+        400,
+        "UNSUPPORTED_MEDIA",
+        allowGif
+          ? "Banner chỉ hỗ trợ ảnh tĩnh hoặc GIF động (GIF, PNG, JPG, WebP, AVIF, BMP, SVG)."
+          : "Ảnh đại diện chỉ hỗ trợ ảnh tĩnh (PNG, JPG, WebP, AVIF, BMP, SVG), không hỗ trợ ảnh GIF.",
+      );
+    }
+  }
+
+  const mimeType = rawContentType || AVATAR_EXT_MIME[ext] || "image/png";
+  const savedName = `${prefix}_${Date.now()}_${crypto.randomBytes(5).toString("hex")}${ext}`;
+  const fullPath = path.join(dir, savedName);
+
+  let total = 0;
+  let headerChecked = false;
+  let headBuf = Buffer.alloc(0);
+  await new Promise((resolve, reject) => {
+    const out = fs.createWriteStream(fullPath);
+    let aborted = false;
+    req.on("data", (chunk) => {
+      if (aborted) return;
+      if (!allowGif && !headerChecked) {
+        headBuf = Buffer.concat([headBuf, chunk.subarray(0, Math.max(0, 6 - headBuf.length))]);
+        if (headBuf.length >= 6) {
+          headerChecked = true;
+          const sig = headBuf.subarray(0, 6).toString("ascii");
+          if (sig === "GIF87a" || sig === "GIF89a") {
+            aborted = true;
+            out.destroy();
+            fs.unlink(fullPath, () => {});
+            reject(
+              new ApiError(
+                400,
+                "UNSUPPORTED_MEDIA",
+                "Ảnh đại diện chỉ hỗ trợ ảnh tĩnh (không hỗ trợ ảnh GIF).",
+              ),
+            );
+            return;
+          }
+        }
+      }
+      total += chunk.length;
+      if (total > maxBytes) {
+        aborted = true;
+        out.destroy();
+        fs.unlink(fullPath, () => {});
+        reject(new ApiError(413, "PAYLOAD_TOO_LARGE", `Tệp quá lớn (tối đa ${maxLabel}).`));
+        return;
+      }
+      out.write(chunk);
+    });
+    req.on("end", () => {
+      if (!aborted) out.end();
+    });
+    req.on("error", (err) => {
+      aborted = true;
+      out.destroy();
+      fs.unlink(fullPath, () => {});
+      reject(err);
+    });
+    out.on("finish", resolve);
+    out.on("error", (err) => {
+      fs.unlink(fullPath, () => {});
+      reject(err);
+    });
+  });
+
+  if (total === 0) {
+    fs.unlink(fullPath, () => {});
+    throw new ApiError(400, "EMPTY_FILE", "Tệp ảnh rỗng.");
+  }
+
+  return {
+    fileName: savedName,
+    url: `${routePrefix}/${encodeURIComponent(savedName)}`,
     mimeType,
     size: total,
   };
@@ -413,13 +643,314 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && p.startsWith("/api/memories/media/")) {
       const fname = p.slice("/api/memories/media/".length);
-      return serveMemoryMediaFile(req, res, fname);
+      return serveStreamedMediaFile(req, res, UPLOAD_DIR, fname);
+    }
+
+    if (req.method === "GET" && p.startsWith("/api/avatars/")) {
+      const fname = p.slice("/api/avatars/".length);
+      return serveProfileImageFile(req, res, fname, AVATAR_UPLOAD_DIR, "Không tìm thấy ảnh đại diện.");
+    }
+
+    if (req.method === "GET" && p.startsWith("/api/banners/")) {
+      const fname = p.slice("/api/banners/".length);
+      return serveProfileImageFile(req, res, fname, BANNER_UPLOAD_DIR, "Không tìm thấy ảnh bìa Banner.");
+    }
+
+    if (req.method === "GET" && p === "/api/profiles") {
+      return sendJson(res, 200, { profiles: listCommunityProfiles(36) });
+    }
+
+    if (req.method === "GET" && p.startsWith("/api/profile/")) {
+      const targetUser = decodeURIComponent(p.slice("/api/profile/".length));
+      const viewer = getSessionUsername(req);
+      const profile = getPublicProfile(targetUser, viewer);
+      return sendJson(res, 200, { profile });
+    }
+
+    if (req.method === "POST" && p === "/api/profile/avatar/upload") {
+      requireSessionUser(req);
+      const uploaded = await handleProfileImageUpload(req, {
+        dir: AVATAR_UPLOAD_DIR,
+        prefix: "av",
+        maxBytes: MAX_AVATAR_BYTES,
+        maxLabel: "10 MB",
+        routePrefix: "/api/avatars",
+        allowGif: false,
+      });
+      return sendJson(res, 201, {
+        avatarFile: uploaded.fileName,
+        avatarUrl: uploaded.url,
+        mimeType: uploaded.mimeType,
+        size: uploaded.size,
+      });
+    }
+
+    if (req.method === "POST" && p === "/api/profile/banner/upload") {
+      requireSessionUser(req);
+      const uploaded = await handleProfileImageUpload(req, {
+        dir: BANNER_UPLOAD_DIR,
+        prefix: "bn",
+        maxBytes: MAX_BANNER_BYTES,
+        maxLabel: "20 MB",
+        routePrefix: "/api/banners",
+        allowGif: true,
+      });
+      return sendJson(res, 201, {
+        bannerFile: uploaded.fileName,
+        bannerUrl: uploaded.url,
+        mimeType: uploaded.mimeType,
+        size: uploaded.size,
+      });
+    }
+
+    if (req.method === "POST" && p === "/api/profile/update") {
+      const username = requireSessionUser(req);
+      const body = await readJsonBody(req);
+      const result = updatePlayerProfile(username, {
+        displayName: body.displayName,
+        title: body.title,
+        bio: body.bio,
+        discord: body.discord,
+        avatarUrl: body.avatarUrl,
+        avatarFrame: body.avatarFrame,
+        bannerTheme: body.bannerTheme,
+        bannerUrl: body.bannerUrl,
+        bannerPositionY: body.bannerPositionY,
+      });
+      if (result.oldAvatarFile) {
+        const oldPath = path.join(AVATAR_UPLOAD_DIR, path.basename(result.oldAvatarFile));
+        fs.unlink(oldPath, () => {});
+      }
+      if (result.oldBannerFile) {
+        const oldBannerPath = path.join(BANNER_UPLOAD_DIR, path.basename(result.oldBannerFile));
+        fs.unlink(oldBannerPath, () => {});
+      }
+      return sendJson(res, 200, { user: result.user, profile: result.profile });
     }
 
     if (req.method === "POST" && p === "/api/memories/upload") {
       requireSessionUser(req);
-      const uploaded = await handleMemoryFileUpload(req);
+      const uploaded = await handleRawMediaUpload(req, {
+        dir: UPLOAD_DIR,
+        prefix: "mem",
+        maxBytes: MAX_UPLOAD_BYTES,
+        maxLabel: "100 MB",
+        urlPrefix: "/api/memories/media",
+      });
       return sendJson(res, 201, uploaded);
+    }
+
+    /* ---------------- ENCRYPTED CHAT ENDPOINTS ---------------- */
+
+    if (req.method === "GET" && p === "/api/chat/emotes") {
+      return sendJson(res, 200, { emotes: listChatEmotes() });
+    }
+
+    if (req.method === "GET" && p.startsWith("/api/chat/emotes/media/")) {
+      const fname = p.slice("/api/chat/emotes/media/".length);
+      return serveProfileImageFile(req, res, fname, EMOTE_UPLOAD_DIR, "Không tìm thấy hình ảnh emote.");
+    }
+
+    if (req.method === "POST" && p === "/api/chat/emotes/upload") {
+      requireSessionUser(req);
+      const uploaded = await handleProfileImageUpload(req, {
+        dir: EMOTE_UPLOAD_DIR,
+        prefix: "em",
+        maxBytes: MAX_EMOTE_BYTES,
+        maxLabel: "5 MB",
+        routePrefix: "/api/chat/emotes/media",
+        allowGif: true,
+      });
+      return sendJson(res, 201, {
+        fileName: uploaded.fileName,
+        imageUrl: uploaded.url,
+        mimeType: uploaded.mimeType,
+        size: uploaded.size,
+      });
+    }
+
+    if (req.method === "POST" && p === "/api/chat/emotes") {
+      const username = requireSessionUser(req);
+      const body = await readJsonBody(req);
+      const emote = createChatEmote(username, {
+        code: body.code,
+        label: body.label,
+        imageUrl: body.imageUrl,
+        fileName: body.fileName,
+        mimeType: body.mimeType,
+      });
+      broadcastChatEvent("emote_updated", { action: "created", emote }, null);
+      return sendJson(res, 201, { emote });
+    }
+
+    const chatEmoteDeleteMatch = /^\/api\/chat\/emotes\/([^/]+)$/.exec(p);
+    if (req.method === "DELETE" && chatEmoteDeleteMatch) {
+      const username = requireSessionUser(req);
+      const id = decodeURIComponent(chatEmoteDeleteMatch[1]);
+      const roleInfo = await resolvePlayerRole(username).catch(() => ({ role: "user" }));
+      const removed = deleteChatEmote(id, username, roleInfo.role === "admin");
+      if (removed.fileName) {
+        const targetFile = path.join(EMOTE_UPLOAD_DIR, path.basename(removed.fileName));
+        fs.unlink(targetFile, () => {});
+      }
+      broadcastChatEvent("emote_updated", { action: "deleted", id: removed.id }, null);
+      return sendJson(res, 200, { ok: true, id: removed.id });
+    }
+
+    if (req.method === "GET" && p === "/api/chat/stream") {
+      const username = requireSessionUser(req);
+      const key = username.toLowerCase();
+
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+      });
+      res.write(`event: ready\ndata: ${JSON.stringify({ ok: true, username })}\n\n`);
+
+      if (!sseClients.has(key)) sseClients.set(key, new Set());
+      const sockets = sseClients.get(key);
+      sockets.add(res);
+
+      const keepAlive = setInterval(() => {
+        try {
+          res.write(": ping\n\n");
+        } catch {
+          clearInterval(keepAlive);
+        }
+      }, 25000);
+
+      req.on("close", () => {
+        clearInterval(keepAlive);
+        sockets.delete(res);
+        if (sockets.size === 0) sseClients.delete(key);
+      });
+      return;
+    }
+
+    if (req.method === "GET" && p === "/api/chat/users") {
+      const q = url.searchParams.get("q") || "";
+      return sendJson(res, 200, { users: listChatUsers(q) });
+    }
+
+    if (req.method === "GET" && p === "/api/chat/rooms") {
+      const viewer = getSessionUsername(req);
+      return sendJson(res, 200, { rooms: listChatRoomsForUser(viewer) });
+    }
+
+    if (req.method === "POST" && p === "/api/chat/rooms/dm") {
+      const username = requireSessionUser(req);
+      const body = await readJsonBody(req);
+      const resData = getOrCreateDmRoom(username, body.targetUsername);
+      broadcastChatEvent("room_updated", { roomId: resData.room.id }, resData.recipients);
+      return sendJson(res, 200, { room: resData.room });
+    }
+
+    if (req.method === "POST" && p === "/api/chat/rooms/private") {
+      const username = requireSessionUser(req);
+      const body = await readJsonBody(req);
+      const resData = createPrivateChatRoom(username, {
+        name: body.name,
+        members: body.members,
+      });
+      broadcastChatEvent("room_updated", { roomId: resData.room.id }, resData.recipients);
+      return sendJson(res, 201, { room: resData.room });
+    }
+
+    if (req.method === "POST" && p === "/api/chat/rooms/join") {
+      const username = requireSessionUser(req);
+      const body = await readJsonBody(req);
+      const resData = joinPrivateRoomByCode(username, body.inviteCode);
+      broadcastChatEvent("room_updated", { roomId: resData.room.id }, resData.recipients);
+      return sendJson(res, 200, { room: resData.room });
+    }
+
+    const chatInviteMatch = /^\/api\/chat\/rooms\/([^/]+)\/invite$/.exec(p);
+    if (req.method === "POST" && chatInviteMatch) {
+      const username = requireSessionUser(req);
+      const roomId = decodeURIComponent(chatInviteMatch[1]);
+      const body = await readJsonBody(req);
+      const resData = inviteUserToPrivateRoom(username, roomId, body.username);
+      broadcastChatEvent("room_updated", { roomId: resData.room.id }, resData.recipients);
+      return sendJson(res, 200, {
+        room: resData.room,
+        invitedUsername: resData.invitedUsername,
+      });
+    }
+
+    const chatMessagesMatch = /^\/api\/chat\/rooms\/([^/]+)\/messages$/.exec(p);
+    if (req.method === "GET" && chatMessagesMatch) {
+      const roomId = decodeURIComponent(chatMessagesMatch[1]);
+      const viewer = getSessionUsername(req);
+      const limit = Number(url.searchParams.get("limit") || 60);
+      const before = url.searchParams.get("before");
+      const messages = listChatMessages(roomId, viewer, { limit, beforeId: before });
+      return sendJson(res, 200, { messages });
+    }
+
+    if (req.method === "POST" && chatMessagesMatch) {
+      const username = requireSessionUser(req);
+      const roomId = decodeURIComponent(chatMessagesMatch[1]);
+      const body = await readJsonBody(req);
+      const created = createChatMessage(roomId, username, {
+        text: body.text,
+        mediaType: body.mediaType,
+        mediaUrl: body.mediaUrl,
+        fileName: body.fileName,
+        mimeType: body.mimeType,
+        mediaSize: body.mediaSize,
+      });
+      broadcastChatEvent(
+        "message",
+        { roomId: created.message.roomId, message: created.message },
+        created.recipients,
+      );
+      return sendJson(res, 201, { message: created.message });
+    }
+
+    const chatUploadMatch = /^\/api\/chat\/rooms\/([^/]+)\/upload$/.exec(p);
+    if (req.method === "POST" && chatUploadMatch) {
+      const username = requireSessionUser(req);
+      const roomId = decodeURIComponent(chatUploadMatch[1]);
+      const { room } = assertChatRoomAccess(roomId, username);
+      const roomPrefix = `chat_${crypto.createHash("sha1").update(room.id).digest("hex").slice(0, 8)}`;
+      const uploaded = await handleRawMediaUpload(req, {
+        dir: CHAT_UPLOAD_DIR,
+        prefix: roomPrefix,
+        maxBytes: MAX_CHAT_UPLOAD_BYTES,
+        maxLabel: "50 MB",
+        urlPrefix: `/api/chat/media/${encodeURIComponent(room.id)}`,
+      });
+      return sendJson(res, 201, uploaded);
+    }
+
+    const chatMediaServeMatch = /^\/api\/chat\/media\/([^/]+)\/([^/]+)$/.exec(p);
+    if (req.method === "GET" && chatMediaServeMatch) {
+      const roomId = decodeURIComponent(chatMediaServeMatch[1]);
+      const fname = chatMediaServeMatch[2];
+      const viewer = getSessionUsername(req);
+      assertChatRoomAccess(roomId, viewer);
+      return serveStreamedMediaFile(req, res, CHAT_UPLOAD_DIR, fname, "Không tìm thấy tệp chat.");
+    }
+
+    const chatDeleteMatch = /^\/api\/chat\/rooms\/([^/]+)\/messages\/(\d+)$/.exec(p);
+    if (req.method === "DELETE" && chatDeleteMatch) {
+      const username = requireSessionUser(req);
+      const roomId = decodeURIComponent(chatDeleteMatch[1]);
+      const msgId = Number(chatDeleteMatch[2]);
+      const roleInfo = await resolvePlayerRole(username).catch(() => ({ role: "user" }));
+      const removed = deleteChatMessage(roomId, msgId, username, roleInfo.role === "admin");
+      if (removed.fileName) {
+        const targetFile = path.join(CHAT_UPLOAD_DIR, path.basename(removed.fileName));
+        fs.unlink(targetFile, () => {});
+      }
+      broadcastChatEvent(
+        "message_deleted",
+        { roomId: removed.roomId, id: removed.id },
+        removed.recipients,
+      );
+      return sendJson(res, 200, { ok: true, id: removed.id });
     }
 
     if (req.method === "POST" && p === "/api/memories") {
@@ -600,6 +1131,151 @@ const server = http.createServer(async (req, res) => {
       const result = claimBonusTx(username);
       await syncEconomyDelta(username, result.reward).catch(() => {});
       return sendJson(res, 200, result);
+    }
+
+    /* ---------------- UTILITIES: MUSIC & BUILDERS ---------------- */
+
+    if (req.method === "GET" && p === "/api/music") {
+      return sendJson(res, 200, { tracks: listMusicTracks() });
+    }
+
+    if (req.method === "POST" && p === "/api/music/preview") {
+      const body = await readJsonBody(req);
+      return sendJson(res, 200, { parsed: parseMusicLink(body.url) });
+    }
+
+    if (req.method === "POST" && p === "/api/music") {
+      const username = requireSessionUser(req);
+      const body = await readJsonBody(req);
+      const track = addMusicTrack(username, {
+        url: body.url,
+        title: body.title,
+        note: body.note,
+      });
+      return sendJson(res, 201, { track });
+    }
+
+    const musicDeleteMatch = /^\/api\/music\/([^/]+)$/.exec(p);
+    if (req.method === "DELETE" && musicDeleteMatch) {
+      const username = requireSessionUser(req);
+      const id = decodeURIComponent(musicDeleteMatch[1]);
+      const roleInfo = await resolvePlayerRole(username).catch(() => ({ role: "user" }));
+      const removed = deleteMusicTrack(id, username, roleInfo.role === "admin");
+      return sendJson(res, 200, { ok: true, id: removed.id });
+    }
+
+    if (req.method === "GET" && p === "/api/builders/jobs") {
+      return sendJson(res, 200, { jobs: listBuildJobs() });
+    }
+
+    if (req.method === "GET" && p.startsWith("/api/builders/media/")) {
+      const fname = p.slice("/api/builders/media/".length);
+      return serveProfileImageFile(
+        req,
+        res,
+        fname,
+        BLUEPRINT_UPLOAD_DIR,
+        "Không tìm thấy ảnh bản thiết kế.",
+      );
+    }
+
+    if (req.method === "POST" && p === "/api/builders/upload") {
+      requireSessionUser(req);
+      const uploaded = await handleProfileImageUpload(req, {
+        dir: BLUEPRINT_UPLOAD_DIR,
+        prefix: "bp",
+        maxBytes: MAX_BLUEPRINT_BYTES,
+        maxLabel: "15 MB",
+        routePrefix: "/api/builders/media",
+        allowGif: true,
+      });
+      return sendJson(res, 201, {
+        fileName: uploaded.fileName,
+        blueprintUrl: uploaded.url,
+        mimeType: uploaded.mimeType,
+        size: uploaded.size,
+      });
+    }
+
+    if (req.method === "POST" && p === "/api/builders/jobs") {
+      const username = requireSessionUser(req);
+      const body = await readJsonBody(req);
+      const job = createBuildJob(username, {
+        title: body.title,
+        description: body.description,
+        blueprintUrl: body.blueprintUrl,
+        blueprintFile: body.blueprintFile,
+        budget: body.budget,
+        maxBuilders: body.maxBuilders,
+        locationHint: body.locationHint,
+      });
+      return sendJson(res, 201, { job });
+    }
+
+    const buildApplyMatch = /^\/api\/builders\/jobs\/([^/]+)\/apply$/.exec(p);
+    if (req.method === "POST" && buildApplyMatch) {
+      const username = requireSessionUser(req);
+      const jobId = decodeURIComponent(buildApplyMatch[1]);
+      const body = await readJsonBody(req);
+      const job = applyToBuildJob(jobId, username, { note: body.note });
+      return sendJson(res, 200, { job });
+    }
+
+    if (req.method === "DELETE" && buildApplyMatch) {
+      const username = requireSessionUser(req);
+      const jobId = decodeURIComponent(buildApplyMatch[1]);
+      const job = withdrawBuildApplication(jobId, username);
+      return sendJson(res, 200, { job });
+    }
+
+    const buildDecisionMatch =
+      /^\/api\/builders\/jobs\/([^/]+)\/applications\/(\d+)\/decision$/.exec(p);
+    if (req.method === "POST" && buildDecisionMatch) {
+      const username = requireSessionUser(req);
+      const jobId = decodeURIComponent(buildDecisionMatch[1]);
+      const appId = Number(buildDecisionMatch[2]);
+      const body = await readJsonBody(req);
+      const job = decideBuildApplication(jobId, appId, username, body.decision);
+      return sendJson(res, 200, { job });
+    }
+
+    const buildCompleteMatch = /^\/api\/builders\/jobs\/([^/]+)\/complete$/.exec(p);
+    if (req.method === "POST" && buildCompleteMatch) {
+      const username = requireSessionUser(req);
+      const jobId = decodeURIComponent(buildCompleteMatch[1]);
+      const body = await readJsonBody(req);
+
+      const [eco, roleInfo] = await Promise.all([
+        fetchPlayerBalance(username),
+        resolvePlayerRole(username),
+      ]);
+      if (eco.found) syncPlayerFromRemote(eco.name || username, eco.balance, roleInfo);
+
+      const result = completeBuildJobTx(jobId, username, {
+        payouts: body.payouts,
+        builders: body.builders,
+      });
+
+      await syncEconomyDelta(username, -result.totalPayout).catch(() => {});
+      for (const payout of result.payouts) {
+        await syncEconomyDelta(payout.username, payout.amount).catch(() => {});
+      }
+
+      return sendJson(res, 200, {
+        job: result.job,
+        user: result.user,
+        payouts: result.payouts,
+        totalPayout: result.totalPayout,
+      });
+    }
+
+    const buildCancelMatch = /^\/api\/builders\/jobs\/([^/]+)\/cancel$/.exec(p);
+    if (req.method === "POST" && buildCancelMatch) {
+      const username = requireSessionUser(req);
+      const jobId = decodeURIComponent(buildCancelMatch[1]);
+      const roleInfo = await resolvePlayerRole(username).catch(() => ({ role: "user" }));
+      const cancelled = cancelBuildJob(jobId, username, roleInfo.role === "admin");
+      return sendJson(res, 200, { job: cancelled.job });
     }
 
     /* ---------------- ADMIN-ONLY ENDPOINTS ---------------- */

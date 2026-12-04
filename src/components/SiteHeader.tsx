@@ -6,11 +6,14 @@ import { formatCoin } from "../data/jellyvale";
 export function SiteHeader() {
   const { user, inventory, theme, toggleTheme, logout } = useApp();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [utilMenuOpen, setUtilMenuOpen] = useState(false);
   const groupRef = useRef<HTMLDivElement>(null);
+  const utilGroupRef = useRef<HTMLDivElement>(null);
   const location = useLocation();
 
   useEffect(() => {
     setMenuOpen(false);
+    setUtilMenuOpen(false);
   }, [location.pathname, location.search]);
 
   useEffect(() => {
@@ -18,9 +21,15 @@ export function SiteHeader() {
       if (groupRef.current && !groupRef.current.contains(e.target as Node)) {
         setMenuOpen(false);
       }
+      if (utilGroupRef.current && !utilGroupRef.current.contains(e.target as Node)) {
+        setUtilMenuOpen(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenuOpen(false);
+      if (e.key === "Escape") {
+        setMenuOpen(false);
+        setUtilMenuOpen(false);
+      }
     };
     document.addEventListener("click", onDocClick);
     document.addEventListener("keydown", onKeyDown);
@@ -33,6 +42,15 @@ export function SiteHeader() {
   const isLocked = !user;
   const featureHref = (target: string) =>
     isLocked ? `/login?next=${encodeURIComponent(target)}` : target;
+  const isNohuActive =
+    location.pathname === "/gacha" ||
+    location.pathname.startsWith("/case/") ||
+    location.pathname === "/roulette" ||
+    location.pathname === "/battles" ||
+    location.pathname === "/upgrade" ||
+    location.pathname === "/bonus" ||
+    location.pathname === "/inventory";
+  const isUtilActive = location.pathname === "/music" || location.pathname === "/builders";
 
   return (
     <header className="site-header">
@@ -50,19 +68,22 @@ export function SiteHeader() {
           <div className="nav-group" ref={groupRef}>
             <button
               id="feature-nav-trigger"
-              className={`nav-link nav-group-trigger ${isLocked ? "is-locked" : ""}`}
+              className={`nav-link nav-group-trigger ${isLocked ? "is-locked" : ""} ${isNohuActive ? "on" : ""}`}
               type="button"
               aria-expanded={menuOpen}
               aria-controls="feature-nav-menu"
               aria-label={isLocked ? "Nổ hũ — cần đăng nhập để dùng" : "Nổ hũ"}
-              onClick={() => setMenuOpen((v) => !v)}
+              onClick={() => {
+                setUtilMenuOpen(false);
+                setMenuOpen((v) => !v);
+              }}
             >
               Nổ hũ <span className="nav-chevron" aria-hidden="true" />
             </button>
             <ul id="feature-nav-menu" className="nav-group-menu" hidden={!menuOpen}>
               <li>
                 <Link
-                  className={`nav-link ${isLocked ? "is-locked" : ""}`}
+                  className={`nav-link ${isLocked ? "is-locked" : ""} ${location.pathname === "/gacha" || location.pathname.startsWith("/case/") ? "on" : ""}`}
                   to={featureHref("/gacha")}
                   title={isLocked ? "Cần đăng nhập để dùng" : undefined}
                 >
@@ -71,7 +92,7 @@ export function SiteHeader() {
               </li>
               <li>
                 <Link
-                  className={`nav-link ${isLocked ? "is-locked" : ""}`}
+                  className={`nav-link ${isLocked ? "is-locked" : ""} ${location.pathname === "/roulette" ? "on" : ""}`}
                   to={featureHref("/roulette")}
                   title={isLocked ? "Cần đăng nhập để dùng" : undefined}
                 >
@@ -80,7 +101,7 @@ export function SiteHeader() {
               </li>
               <li>
                 <Link
-                  className={`nav-link ${isLocked ? "is-locked" : ""}`}
+                  className={`nav-link ${isLocked ? "is-locked" : ""} ${location.pathname === "/battles" ? "on" : ""}`}
                   to={featureHref("/battles")}
                   title={isLocked ? "Cần đăng nhập để dùng" : undefined}
                 >
@@ -89,7 +110,7 @@ export function SiteHeader() {
               </li>
               <li>
                 <Link
-                  className={`nav-link ${isLocked ? "is-locked" : ""}`}
+                  className={`nav-link ${isLocked ? "is-locked" : ""} ${location.pathname === "/upgrade" ? "on" : ""}`}
                   to={featureHref("/upgrade")}
                   title={isLocked ? "Cần đăng nhập để dùng" : undefined}
                 >
@@ -98,30 +119,79 @@ export function SiteHeader() {
               </li>
               <li>
                 <Link
-                  className={`nav-link ${isLocked ? "is-locked" : ""}`}
+                  className={`nav-link ${isLocked ? "is-locked" : ""} ${location.pathname === "/bonus" ? "on" : ""}`}
                   to={featureHref("/bonus")}
                   title={isLocked ? "Cần đăng nhập để dùng" : undefined}
                 >
                   Bonus
                 </Link>
               </li>
+              <li>
+                <Link
+                  className={`nav-link ${isLocked ? "is-locked" : ""} ${location.pathname === "/inventory" ? "on" : ""}`}
+                  to={featureHref("/inventory")}
+                  title={isLocked ? "Cần đăng nhập để dùng" : undefined}
+                >
+                  Túi đồ
+                  {user && <span className="held-badge">{inventory.length}</span>}
+                </Link>
+              </li>
             </ul>
           </div>
 
-          <Link
-            className={`nav-link ${isLocked ? "is-locked" : ""} ${location.pathname === "/inventory" ? "on" : ""}`}
-            to={featureHref("/inventory")}
-            title={isLocked ? "Cần đăng nhập để dùng" : undefined}
-          >
-            Túi đồ
-            {user && <span className="held-badge">{inventory.length}</span>}
-          </Link>
+          <div className="nav-group" ref={utilGroupRef}>
+            <button
+              id="util-nav-trigger"
+              className={`nav-link nav-group-trigger ${isUtilActive ? "on" : ""}`}
+              type="button"
+              aria-expanded={utilMenuOpen}
+              aria-controls="util-nav-menu"
+              onClick={() => {
+                setMenuOpen(false);
+                setUtilMenuOpen((v) => !v);
+              }}
+            >
+              Tiện ích <span className="nav-chevron" aria-hidden="true" />
+            </button>
+            <ul id="util-nav-menu" className="nav-group-menu" hidden={!utilMenuOpen}>
+              <li>
+                <Link
+                  className={`nav-link ${location.pathname === "/music" ? "on" : ""}`}
+                  to="/music"
+                >
+                  🎵 Nghe nhạc
+                </Link>
+              </li>
+              <li>
+                <Link
+                  className={`nav-link ${location.pathname === "/builders" ? "on" : ""}`}
+                  to="/builders"
+                >
+                  🏗️ Thuê xây nhà
+                </Link>
+              </li>
+            </ul>
+          </div>
 
           <Link
             className={`nav-link ${location.pathname === "/memories" ? "on" : ""}`}
             to="/memories"
           >
             Kỷ niệm
+          </Link>
+
+          <Link
+            className={`nav-link ${location.pathname.startsWith("/chat") ? "on" : ""}`}
+            to="/chat"
+          >
+            Chat
+          </Link>
+
+          <Link
+            className={`nav-link ${location.pathname.startsWith("/profile") ? "on" : ""}`}
+            to="/profile"
+          >
+            Hồ sơ
           </Link>
 
           {user?.role === "admin" && (
@@ -153,29 +223,52 @@ export function SiteHeader() {
           {user ? (
             <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
               <Link
-                to="/gacha"
+                to="/profile"
                 className="balance-pill"
+                title="Xem & chỉnh sửa hồ sơ cá nhân"
                 style={{
-                  padding: "6px 12px",
-                  borderRadius: "10px",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 8,
+                  padding: "4px 12px 4px 5px",
+                  borderRadius: "999px",
                   background: "hsl(var(--surface-overlay))",
                   border: "1px solid hsl(var(--border-subtle))",
                   fontWeight: 700,
-                  fontSize: "0.875rem",
+                  fontSize: "0.86rem",
                   textDecoration: "none",
                   color: "inherit",
                 }}
               >
+                <img
+                  src={
+                    user.avatarUrl ||
+                    `https://mc-heads.net/avatar/${encodeURIComponent(user.username)}/48`
+                  }
+                  alt={user.displayName || user.username}
+                  width={26}
+                  height={26}
+                  style={{
+                    width: 26,
+                    height: 26,
+                    borderRadius: "50%",
+                    objectFit: "cover",
+                    background: "hsl(var(--surface-elevated))",
+                    border: "1px solid hsl(var(--border-strong))",
+                    flexShrink: 0,
+                  }}
+                />
                 <span style={{ color: "hsl(var(--accent-text))" }}>
                   {formatCoin(user.balance)} Coin
                 </span>
-                <span style={{ opacity: 0.65, marginLeft: 8 }}>· {user.username}</span>
+                <span style={{ opacity: 0.72 }}>
+                  · {user.displayName?.trim() || user.username}
+                </span>
                 <span
                   style={{
-                    marginLeft: 8,
                     padding: "2px 6px",
                     borderRadius: 6,
-                    fontSize: "0.7rem",
+                    fontSize: "0.68rem",
                     fontWeight: 800,
                     letterSpacing: "0.04em",
                     background: user.role === "admin" ? "#ef4444" : "hsl(var(--border-strong))",

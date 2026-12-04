@@ -9,6 +9,9 @@ import "./styles/landing.css";
 import "./styles/app.css";
 import "./styles/motion-upgrade.css";
 import "./styles/memories.css";
+import "./styles/profile.css";
+import "./styles/chat.css";
+import "./styles/utilities.css";
 import { App } from "./App";
 
 createRoot(document.getElementById("root")!).render(

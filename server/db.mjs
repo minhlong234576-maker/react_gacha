@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { CHAT_ENC_ALG, decryptChatPayload, encryptChatPayload } from "./chatCrypto.mjs";
 import { SEED_CASES, SEED_DROPS } from "./seedData.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -131,10 +132,94 @@ function createConnection() {
       PRIMARY KEY (memory_id, username)
     );
 
+    CREATE TABLE IF NOT EXISTS chat_rooms (
+      id TEXT PRIMARY KEY,
+      type TEXT NOT NULL,
+      name TEXT NOT NULL,
+      invite_code TEXT UNIQUE,
+      created_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS chat_room_members (
+      room_id TEXT NOT NULL REFERENCES chat_rooms(id) ON DELETE CASCADE,
+      username TEXT NOT NULL,
+      joined_at INTEGER NOT NULL,
+      PRIMARY KEY (room_id, username)
+    );
+
+    CREATE TABLE IF NOT EXISTS chat_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      room_id TEXT NOT NULL REFERENCES chat_rooms(id) ON DELETE CASCADE,
+      sender TEXT NOT NULL,
+      payload_enc TEXT NOT NULL,
+      iv TEXT NOT NULL,
+      auth_tag TEXT NOT NULL,
+      enc_alg TEXT NOT NULL DEFAULT 'aes-256-gcm',
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS chat_emotes (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL UNIQUE,
+      label TEXT NOT NULL DEFAULT '',
+      image_url TEXT NOT NULL,
+      file_name TEXT NOT NULL DEFAULT '',
+      mime_type TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS music_tracks (
+      id TEXT PRIMARY KEY,
+      added_by TEXT NOT NULL,
+      title TEXT NOT NULL,
+      source_url TEXT NOT NULL,
+      embed_url TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      thumbnail_url TEXT NOT NULL DEFAULT '',
+      note TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS build_jobs (
+      id TEXT PRIMARY KEY,
+      owner TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      blueprint_url TEXT NOT NULL DEFAULT '',
+      blueprint_file TEXT NOT NULL DEFAULT '',
+      budget INTEGER NOT NULL,
+      max_builders INTEGER NOT NULL DEFAULT 1,
+      location_hint TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'open',
+      payout_summary_json TEXT NOT NULL DEFAULT '[]',
+      created_at INTEGER NOT NULL,
+      completed_at INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS build_applications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      job_id TEXT NOT NULL REFERENCES build_jobs(id) ON DELETE CASCADE,
+      applicant TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending',
+      payout_amount INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      UNIQUE(job_id, applicant)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_case_items_case ON case_items(case_id);
     CREATE INDEX IF NOT EXISTS idx_inventory_user ON inventory(username, obtained_at DESC);
     CREATE INDEX IF NOT EXISTS idx_drops_created ON drops(id DESC);
     CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_chat_messages_room ON chat_messages(room_id, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_chat_members_room ON chat_room_members(room_id);
+    CREATE INDEX IF NOT EXISTS idx_chat_emotes_created ON chat_emotes(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_music_tracks_created ON music_tracks(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_build_jobs_created ON build_jobs(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_build_apps_job ON build_applications(job_id, created_at ASC);
   `);
 
   const playerCols = new Set(db.prepare("PRAGMA table_info(players)").all().map((c) => c.name));
@@ -146,6 +231,42 @@ function createConnection() {
   }
   if (!playerCols.has("groups_json")) {
     db.exec(`ALTER TABLE players ADD COLUMN groups_json TEXT NOT NULL DEFAULT '["default"]'`);
+  }
+  if (!playerCols.has("display_name")) {
+    db.exec(`ALTER TABLE players ADD COLUMN display_name TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!playerCols.has("bio")) {
+    db.exec(`ALTER TABLE players ADD COLUMN bio TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!playerCols.has("title")) {
+    db.exec(`ALTER TABLE players ADD COLUMN title TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!playerCols.has("avatar_url")) {
+    db.exec(`ALTER TABLE players ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!playerCols.has("avatar_file")) {
+    db.exec(`ALTER TABLE players ADD COLUMN avatar_file TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!playerCols.has("avatar_frame")) {
+    db.exec(`ALTER TABLE players ADD COLUMN avatar_frame TEXT NOT NULL DEFAULT 'none'`);
+  }
+  if (!playerCols.has("banner_theme")) {
+    db.exec(`ALTER TABLE players ADD COLUMN banner_theme TEXT NOT NULL DEFAULT 'obsidian'`);
+  }
+  if (!playerCols.has("banner_url")) {
+    db.exec(`ALTER TABLE players ADD COLUMN banner_url TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!playerCols.has("banner_file")) {
+    db.exec(`ALTER TABLE players ADD COLUMN banner_file TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!playerCols.has("banner_position_y")) {
+    db.exec(`ALTER TABLE players ADD COLUMN banner_position_y INTEGER NOT NULL DEFAULT 50`);
+  }
+  if (!playerCols.has("discord")) {
+    db.exec(`ALTER TABLE players ADD COLUMN discord TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!playerCols.has("updated_at")) {
+    db.exec(`ALTER TABLE players ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0`);
   }
   return db;
 }
@@ -334,6 +455,36 @@ export function loginOrCreatePlayer(username, password) {
   });
 }
 
+export const ALLOWED_AVATAR_FRAMES = new Set([
+  "none",
+  "avatar-fire",
+  "sakura",
+  "naruto",
+  "jjk",
+  "onepiece",
+  "conan",
+  "doraemon",
+  "gundam",
+  "hellokitty",
+  "demonslayer",
+  "dragonball",
+]);
+
+export const ALLOWED_BANNER_THEMES = new Set([
+  "obsidian",
+  "sakura",
+  "fire",
+  "ocean",
+  "royal",
+  "emerald",
+]);
+
+function clampBannerPosY(value) {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return 50;
+  return Math.max(0, Math.min(100, n));
+}
+
 function formatPlayerRow(row) {
   let groups = ["default"];
   try {
@@ -348,6 +499,17 @@ function formatPlayerRow(row) {
     role: row.role === "admin" ? "admin" : "user",
     isOp: Boolean(row.is_op),
     groups,
+    displayName: row.display_name || "",
+    bio: row.bio || "",
+    title: row.title || "",
+    avatarUrl: row.avatar_url || "",
+    avatarFrame: ALLOWED_AVATAR_FRAMES.has(row.avatar_frame) ? row.avatar_frame : "none",
+    bannerTheme: ALLOWED_BANNER_THEMES.has(row.banner_theme) ? row.banner_theme : "obsidian",
+    bannerUrl: row.banner_url || "",
+    bannerPositionY: clampBannerPosY(row.banner_position_y),
+    discord: row.discord || "",
+    createdAt: Number(row.created_at || 0),
+    updatedAt: Number(row.updated_at || 0),
   };
 }
 
@@ -1047,6 +1209,1585 @@ export function deleteMemoryEntry(memoryId, actorUsername, isAdmin = false) {
   return { id: memoryId, fileName: mem.file_name || "" };
 }
 
+function normalizeProfileMediaUrl(rawUrl, allowedLocalPrefix, label, { allowGif = true } = {}) {
+  const trimmed = String(rawUrl || "").trim().slice(0, 500);
+  if (!trimmed) return "";
+  if (trimmed.startsWith(allowedLocalPrefix) || trimmed.startsWith("/static/")) {
+    if (!allowGif && /\.gif(\?|#|$)/i.test(trimmed)) {
+      throw new ApiError(400, "UNSUPPORTED_MEDIA", `${label} chỉ hỗ trợ ảnh tĩnh, không hỗ trợ ảnh GIF.`);
+    }
+    return trimmed;
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new ApiError(400, "INVALID_URL", `Đường dẫn ${label} không hợp lệ.`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new ApiError(400, "INVALID_URL", `${label} chỉ hỗ trợ đường dẫn http hoặc https.`);
+  }
+  if (!allowGif && /\.gif$/i.test(parsed.pathname)) {
+    throw new ApiError(400, "UNSUPPORTED_MEDIA", `${label} chỉ hỗ trợ ảnh tĩnh, không hỗ trợ ảnh GIF.`);
+  }
+  return trimmed;
+}
+
+export function getPublicProfile(rawUsername, viewerUsername = null) {
+  const clean = String(rawUsername || "").trim();
+  if (!clean) throw new ApiError(400, "VALIDATION_ERROR", "Tên người chơi không hợp lệ.");
+
+  const player = db
+    .prepare("SELECT * FROM players WHERE LOWER(username) = LOWER(?)")
+    .get(clean);
+
+  const memRows = db
+    .prepare(
+      `SELECT id, author, title, caption, media_type, media_url, mime_type, file_name, frame_style, tags, likes_count, created_at
+       FROM memories
+       WHERE LOWER(author) = LOWER(?)
+       ORDER BY created_at DESC
+       LIMIT 60`,
+    )
+    .all(clean);
+
+  if (!player && memRows.length === 0) {
+    throw new ApiError(404, "NOT_FOUND", "Không tìm thấy hồ sơ người chơi.");
+  }
+
+  const likedSet = new Set();
+  if (viewerUsername && memRows.length > 0) {
+    const likes = db
+      .prepare("SELECT memory_id FROM memory_likes WHERE LOWER(username) = LOWER(?)")
+      .all(viewerUsername);
+    for (const r of likes) likedSet.add(r.memory_id);
+  }
+
+  const memories = memRows.map((r) => ({
+    id: r.id,
+    author: r.author,
+    title: r.title,
+    caption: r.caption,
+    mediaType: r.media_type,
+    mediaUrl: r.media_url,
+    mimeType: r.mime_type,
+    frameStyle: ALLOWED_FRAMES.has(r.frame_style) ? r.frame_style : "royal",
+    tags: r.tags
+      ? r.tags
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean)
+      : [],
+    likesCount: Number(r.likes_count || 0),
+    likedByMe: likedSet.has(r.id),
+    createdAt: Number(r.created_at),
+  }));
+
+  const totalLikesReceived = memories.reduce((sum, m) => sum + m.likesCount, 0);
+  const canonicalUsername = player ? player.username : memRows[0].author;
+
+  let inventoryCount = 0;
+  if (player) {
+    const invRow = db
+      .prepare("SELECT COUNT(*) AS cnt FROM inventory WHERE username = ?")
+      .get(player.username);
+    inventoryCount = Number(invRow?.cnt || 0);
+  }
+
+  const isMe = Boolean(
+    viewerUsername && viewerUsername.toLowerCase() === canonicalUsername.toLowerCase(),
+  );
+
+  if (!player) {
+    return {
+      username: canonicalUsername,
+      displayName: canonicalUsername,
+      bio: "Thành viên cộng đồng JellyVale.",
+      title: "Cư dân JellyVale",
+      avatarUrl: "",
+      avatarFrame: "none",
+      bannerTheme: "obsidian",
+      bannerUrl: "",
+      bannerPositionY: 50,
+      discord: "",
+      role: "user",
+      isOp: false,
+      createdAt: memories[memories.length - 1]?.createdAt || Date.now(),
+      updatedAt: 0,
+      isMe,
+      stats: {
+        inventoryCount: 0,
+        memoriesCount: memories.length,
+        totalLikesReceived,
+      },
+      memories,
+    };
+  }
+
+  const formatted = formatPlayerRow(player);
+  return {
+    username: formatted.username,
+    displayName: formatted.displayName || formatted.username,
+    bio: formatted.bio,
+    title: formatted.title,
+    avatarUrl: formatted.avatarUrl,
+    avatarFrame: formatted.avatarFrame,
+    bannerTheme: formatted.bannerTheme,
+    bannerUrl: formatted.bannerUrl,
+    bannerPositionY: formatted.bannerPositionY,
+    discord: formatted.discord,
+    role: formatted.role,
+    isOp: formatted.isOp,
+    createdAt: formatted.createdAt,
+    updatedAt: formatted.updatedAt,
+    isMe,
+    stats: {
+      inventoryCount,
+      memoriesCount: memories.length,
+      totalLikesReceived,
+    },
+    memories,
+  };
+}
+
+export function listCommunityProfiles(limit = 36) {
+  const safeLimit = Math.min(60, Math.max(1, Number(limit) || 36));
+  const players = db
+    .prepare("SELECT * FROM players ORDER BY updated_at DESC, created_at DESC LIMIT ?")
+    .all(safeLimit);
+
+  const memStatsRows = db
+    .prepare(
+      `SELECT author, COUNT(*) AS memories_count, COALESCE(SUM(likes_count), 0) AS total_likes
+       FROM memories
+       GROUP BY LOWER(author)`,
+    )
+    .all();
+
+  const memMap = new Map();
+  for (const row of memStatsRows) {
+    memMap.set(String(row.author).toLowerCase(), {
+      author: row.author,
+      memoriesCount: Number(row.memories_count || 0),
+      totalLikesReceived: Number(row.total_likes || 0),
+    });
+  }
+
+  const seen = new Set();
+  const out = [];
+
+  for (const p of players) {
+    const key = p.username.toLowerCase();
+    seen.add(key);
+    const formatted = formatPlayerRow(p);
+    const ms = memMap.get(key) || { memoriesCount: 0, totalLikesReceived: 0 };
+    out.push({
+      username: formatted.username,
+      displayName: formatted.displayName || formatted.username,
+      bio: formatted.bio,
+      title: formatted.title,
+      avatarUrl: formatted.avatarUrl,
+      avatarFrame: formatted.avatarFrame,
+      bannerTheme: formatted.bannerTheme,
+      bannerUrl: formatted.bannerUrl,
+      role: formatted.role,
+      memoriesCount: ms.memoriesCount,
+      totalLikesReceived: ms.totalLikesReceived,
+    });
+  }
+
+  for (const [key, ms] of memMap.entries()) {
+    if (seen.has(key)) continue;
+    out.push({
+      username: ms.author,
+      displayName: ms.author,
+      bio: "Thành viên cộng đồng JellyVale.",
+      title: "Cư dân JellyVale",
+      avatarUrl: "",
+      avatarFrame: "none",
+      bannerTheme: "obsidian",
+      bannerUrl: "",
+      role: "user",
+      memoriesCount: ms.memoriesCount,
+      totalLikesReceived: ms.totalLikesReceived,
+    });
+  }
+
+  return out.slice(0, safeLimit);
+}
+
+export function updatePlayerProfile(username, input = {}) {
+  return withTransaction(() => {
+    const existing = db
+      .prepare("SELECT * FROM players WHERE LOWER(username) = LOWER(?)")
+      .get(username);
+    if (!existing) {
+      throw new ApiError(404, "NOT_FOUND", "Không tìm thấy tài khoản người chơi.");
+    }
+
+    const displayName = String(input.displayName ?? existing.display_name ?? "")
+      .trim()
+      .slice(0, 40);
+    const title = String(input.title ?? existing.title ?? "")
+      .trim()
+      .slice(0, 48);
+    const bio = String(input.bio ?? existing.bio ?? "")
+      .trim()
+      .slice(0, 500);
+    const discord = String(input.discord ?? existing.discord ?? "")
+      .trim()
+      .slice(0, 64);
+
+    const rawFrame = String(input.avatarFrame ?? existing.avatar_frame ?? "none").trim();
+    const avatarFrame = ALLOWED_AVATAR_FRAMES.has(rawFrame) ? rawFrame : "none";
+
+    const rawTheme = String(input.bannerTheme ?? existing.banner_theme ?? "obsidian").trim();
+    const bannerTheme = ALLOWED_BANNER_THEMES.has(rawTheme) ? rawTheme : "obsidian";
+
+    const avatarUrl =
+      input.avatarUrl !== undefined
+        ? normalizeProfileMediaUrl(input.avatarUrl, "/api/avatars/", "Ảnh đại diện", {
+            allowGif: false,
+          })
+        : existing.avatar_url || "";
+
+    let avatarFile = "";
+    if (avatarUrl.startsWith("/api/avatars/")) {
+      avatarFile = path.basename(decodeURIComponent(avatarUrl.slice("/api/avatars/".length)));
+    }
+
+    const oldAvatarFile =
+      existing.avatar_file && existing.avatar_file !== avatarFile ? existing.avatar_file : "";
+
+    const bannerUrl =
+      input.bannerUrl !== undefined
+        ? normalizeProfileMediaUrl(input.bannerUrl, "/api/banners/", "Ảnh bìa Banner", {
+            allowGif: true,
+          })
+        : existing.banner_url || "";
+
+    let bannerFile = "";
+    if (bannerUrl.startsWith("/api/banners/")) {
+      bannerFile = path.basename(decodeURIComponent(bannerUrl.slice("/api/banners/".length)));
+    }
+
+    const oldBannerFile =
+      existing.banner_file && existing.banner_file !== bannerFile ? existing.banner_file : "";
+
+    const bannerPositionY =
+      input.bannerPositionY !== undefined
+        ? clampBannerPosY(input.bannerPositionY)
+        : clampBannerPosY(existing.banner_position_y);
+
+    const now = Date.now();
+    db.prepare(
+      `UPDATE players
+       SET display_name = ?, bio = ?, title = ?, avatar_url = ?, avatar_file = ?, avatar_frame = ?, banner_theme = ?, banner_url = ?, banner_file = ?, banner_position_y = ?, discord = ?, updated_at = ?
+       WHERE username = ?`,
+    ).run(
+      displayName,
+      bio,
+      title,
+      avatarUrl,
+      avatarFile,
+      avatarFrame,
+      bannerTheme,
+      bannerUrl,
+      bannerFile,
+      bannerPositionY,
+      discord,
+      now,
+      existing.username,
+    );
+
+    const updated = db.prepare("SELECT * FROM players WHERE username = ?").get(existing.username);
+    return {
+      user: formatPlayerRow(updated),
+      profile: getPublicProfile(existing.username, existing.username),
+      oldAvatarFile,
+      oldBannerFile,
+    };
+  });
+}
+
 seedIfEmpty();
 seedMemoriesIfEmpty();
+
+/* ==================== ENCRYPTED CHAT (AES-256-GCM) ==================== */
+
+const GLOBAL_ROOM_ID = "global";
+const CHAT_USERNAME_RE = /^[a-zA-Z0-9_.-]{2,32}$/;
+
+function seedChatIfEmpty() {
+  const existing = db.prepare("SELECT id FROM chat_rooms WHERE id = ?").get(GLOBAL_ROOM_ID);
+  if (existing) return;
+  const now = Date.now();
+  db.prepare(
+    `INSERT INTO chat_rooms (id, type, name, invite_code, created_by, created_at, updated_at)
+     VALUES (?, 'public', 'Chat Chung JellyVale', NULL, 'JellyVale', ?, ?)`,
+  ).run(GLOBAL_ROOM_ID, now, now);
+
+  const welcomeEnc = encryptChatPayload(
+    {
+      text: "Chào mừng đến với Phòng Chat Chung JellyVale! Mọi tin nhắn, ảnh và video đều được mã hóa AES-256-GCM khi lưu vào CSDL.",
+      mediaType: "",
+      mediaUrl: "",
+      fileName: "",
+      mimeType: "",
+      mediaSize: 0,
+    },
+    GLOBAL_ROOM_ID,
+  );
+  db.prepare(
+    `INSERT INTO chat_messages (room_id, sender, payload_enc, iv, auth_tag, enc_alg, created_at)
+     VALUES (?, 'JellyVale', ?, ?, ?, ?, ?)`,
+  ).run(
+    GLOBAL_ROOM_ID,
+    welcomeEnc.cipherText,
+    welcomeEnc.iv,
+    welcomeEnc.authTag,
+    welcomeEnc.alg,
+    now,
+  );
+}
+
+seedChatIfEmpty();
+
+function seedEmotesIfEmpty() {
+  const row = db.prepare("SELECT COUNT(*) AS cnt FROM chat_emotes").get();
+  if (row.cnt > 0) return;
+  const now = Date.now();
+  const starters = [
+    ["em_seed_royal", "jv_royal", "Rương Hoàng Gia", "/static/cases/chest-royal.png", "image/png"],
+    ["em_seed_candy", "jv_candy", "Rương Kẹo Ngọt", "/static/cases/chest-candy.png", "image/png"],
+    ["em_seed_ocean", "jv_ocean", "Rương Đại Dương", "/static/cases/chest-ocean.png", "image/png"],
+    ["em_seed_covert", "jv_covert", "Đỏ Huyền Thoại", "/static/items/rarity-covert.png", "image/png"],
+    ["em_seed_classified", "jv_classified", "Hồng Siêu Hiếm", "/static/items/rarity-classified.png", "image/png"],
+    ["em_seed_restricted", "jv_restricted", "Tím Hiếm", "/static/items/rarity-restricted.png", "image/png"],
+  ];
+  const insert = db.prepare(
+    `INSERT INTO chat_emotes (id, code, label, image_url, file_name, mime_type, created_by, created_at)
+     VALUES (?, ?, ?, ?, '', ?, 'JellyVale', ?)`,
+  );
+  starters.forEach(([id, code, label, imageUrl, mimeType], idx) => {
+    insert.run(id, code, label, imageUrl, mimeType, now - (starters.length - idx) * 1000);
+  });
+}
+
+seedEmotesIfEmpty();
+
+function resolveCanonicalUsername(rawUsername) {
+  const clean = String(rawUsername || "").trim();
+  if (!clean) return "";
+  const player = db
+    .prepare("SELECT username FROM players WHERE LOWER(username) = LOWER(?)")
+    .get(clean);
+  return player ? player.username : clean;
+}
+
+function getPlayerBriefMap(usernames) {
+  const unique = [...new Set(usernames.map((u) => String(u || "").trim()).filter(Boolean))];
+  const map = new Map();
+  if (!unique.length) return map;
+
+  const stmt = db.prepare(
+    "SELECT username, display_name, avatar_url, role FROM players WHERE LOWER(username) = LOWER(?)",
+  );
+  for (const name of unique) {
+    const row = stmt.get(name);
+    if (row) {
+      map.set(name.toLowerCase(), {
+        username: row.username,
+        displayName: row.display_name || row.username,
+        avatarUrl: row.avatar_url || "",
+        role: row.role === "admin" ? "admin" : "user",
+      });
+    } else {
+      map.set(name.toLowerCase(), {
+        username: name,
+        displayName: name,
+        avatarUrl: "",
+        role: "user",
+      });
+    }
+  }
+  return map;
+}
+
+function getRoomMemberUsernames(roomId) {
+  return db
+    .prepare("SELECT username FROM chat_room_members WHERE room_id = ? ORDER BY joined_at ASC")
+    .all(roomId)
+    .map((r) => r.username);
+}
+
+export function assertChatRoomAccess(roomId, username) {
+  const cleanRoomId = String(roomId || "").trim();
+  const room = db.prepare("SELECT * FROM chat_rooms WHERE id = ?").get(cleanRoomId);
+  if (!room) {
+    throw new ApiError(404, "NOT_FOUND", "Không tìm thấy phòng chat.");
+  }
+  const members = getRoomMemberUsernames(room.id);
+  if (room.type !== "public") {
+    if (!username) {
+      throw new ApiError(401, "UNAUTHORIZED", "Bạn cần đăng nhập để truy cập phòng chat riêng.");
+    }
+    const isMember = members.some((m) => m.toLowerCase() === username.toLowerCase());
+    if (!isMember) {
+      throw new ApiError(403, "FORBIDDEN", "Bạn không phải thành viên của phòng chat riêng này.");
+    }
+  }
+  return { room, members };
+}
+
+function formatChatRoom(room, viewerUsername) {
+  const memberNames = getRoomMemberUsernames(room.id);
+  const briefMap = getPlayerBriefMap(memberNames);
+  const members = memberNames.map(
+    (m) =>
+      briefMap.get(m.toLowerCase()) || {
+        username: m,
+        displayName: m,
+        avatarUrl: "",
+        role: "user",
+      },
+  );
+
+  let peer = null;
+  let displayName = room.name;
+  if (room.type === "dm") {
+    peer =
+      members.find((m) => m.username.toLowerCase() !== String(viewerUsername || "").toLowerCase()) ||
+      members[0] ||
+      null;
+    if (peer) displayName = peer.displayName || peer.username;
+  }
+
+  const lastRow = db
+    .prepare(
+      `SELECT id, room_id, sender, payload_enc, iv, auth_tag, enc_alg, created_at
+       FROM chat_messages
+       WHERE room_id = ?
+       ORDER BY id DESC
+       LIMIT 1`,
+    )
+    .get(room.id);
+
+  let lastMessage = null;
+  if (lastRow) {
+    const dec = decryptChatPayload({
+      cipherText: lastRow.payload_enc,
+      iv: lastRow.iv,
+      authTag: lastRow.auth_tag,
+      roomId: room.id,
+    });
+    const preview =
+      dec.text ||
+      (dec.mediaType === "video"
+        ? "🎬 Đã gửi một video"
+        : dec.mediaType === "image"
+          ? "🖼️ Đã gửi một hình ảnh"
+          : "");
+    lastMessage = {
+      id: Number(lastRow.id),
+      sender: lastRow.sender,
+      preview: preview.slice(0, 90),
+      mediaType: dec.mediaType,
+      createdAt: Number(lastRow.created_at),
+    };
+  }
+
+  return {
+    id: room.id,
+    type: room.type,
+    name: displayName,
+    inviteCode: room.type === "private" ? room.invite_code || "" : "",
+    createdBy: room.created_by,
+    createdAt: Number(room.created_at),
+    updatedAt: Number(room.updated_at),
+    memberCount: members.length,
+    members,
+    peer,
+    lastMessage,
+    encryption: CHAT_ENC_ALG,
+  };
+}
+
+export function listChatRoomsForUser(username) {
+  const publicRooms = db
+    .prepare("SELECT * FROM chat_rooms WHERE type = 'public' ORDER BY updated_at DESC")
+    .all();
+
+  let privateRooms = [];
+  if (username) {
+    privateRooms = db
+      .prepare(
+        `SELECT r.*
+         FROM chat_rooms r
+         INNER JOIN chat_room_members m ON m.room_id = r.id
+         WHERE LOWER(m.username) = LOWER(?) AND r.type != 'public'
+         ORDER BY r.updated_at DESC`,
+      )
+      .all(username);
+  }
+
+  return [...publicRooms, ...privateRooms].map((r) => formatChatRoom(r, username));
+}
+
+export function getOrCreateDmRoom(username, rawTarget) {
+  const selfName = resolveCanonicalUsername(username);
+  const targetClean = String(rawTarget || "").trim();
+  if (!targetClean || !CHAT_USERNAME_RE.test(targetClean)) {
+    throw new ApiError(400, "VALIDATION_ERROR", "Tên người chơi nhận tin nhắn không hợp lệ.");
+  }
+  const targetName = resolveCanonicalUsername(targetClean);
+  if (selfName.toLowerCase() === targetName.toLowerCase()) {
+    throw new ApiError(400, "VALIDATION_ERROR", "Không thể tự tạo phòng nhắn riêng với chính mình.");
+  }
+
+  const pair = [selfName.toLowerCase(), targetName.toLowerCase()].sort();
+  const roomId = `dm_${pair[0]}__${pair[1]}`;
+
+  return withTransaction(() => {
+    let room = db.prepare("SELECT * FROM chat_rooms WHERE id = ?").get(roomId);
+    const now = Date.now();
+    if (!room) {
+      db.prepare(
+        `INSERT INTO chat_rooms (id, type, name, invite_code, created_by, created_at, updated_at)
+         VALUES (?, 'dm', ?, NULL, ?, ?, ?)`,
+      ).run(roomId, `${selfName} & ${targetName}`, selfName, now, now);
+      const addMember = db.prepare(
+        "INSERT OR IGNORE INTO chat_room_members (room_id, username, joined_at) VALUES (?, ?, ?)",
+      );
+      addMember.run(roomId, selfName, now);
+      addMember.run(roomId, targetName, now);
+      room = db.prepare("SELECT * FROM chat_rooms WHERE id = ?").get(roomId);
+    }
+    return {
+      room: formatChatRoom(room, selfName),
+      recipients: getRoomMemberUsernames(roomId),
+    };
+  });
+}
+
+function generateInviteCode() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = crypto.randomBytes(6);
+  let code = "JV-";
+  for (let i = 0; i < 6; i += 1) {
+    code += chars[bytes[i] % chars.length];
+  }
+  return code;
+}
+
+export function createPrivateChatRoom(username, { name, members = [] } = {}) {
+  const selfName = resolveCanonicalUsername(username);
+  const cleanName = String(name || "").trim().slice(0, 60);
+  if (!cleanName) {
+    throw new ApiError(400, "VALIDATION_ERROR", "Vui lòng nhập tên phòng chat riêng.");
+  }
+
+  const invitedList = Array.isArray(members)
+    ? members
+        .map((m) => String(m || "").trim())
+        .filter((m) => m && CHAT_USERNAME_RE.test(m))
+        .slice(0, 20)
+    : [];
+
+  return withTransaction(() => {
+    const roomId = `prv_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+    let inviteCode = generateInviteCode();
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const dup = db.prepare("SELECT 1 FROM chat_rooms WHERE invite_code = ?").get(inviteCode);
+      if (!dup) break;
+      inviteCode = generateInviteCode();
+    }
+
+    const now = Date.now();
+    db.prepare(
+      `INSERT INTO chat_rooms (id, type, name, invite_code, created_by, created_at, updated_at)
+       VALUES (?, 'private', ?, ?, ?, ?, ?)`,
+    ).run(roomId, cleanName, inviteCode, selfName, now, now);
+
+    const addMember = db.prepare(
+      "INSERT OR IGNORE INTO chat_room_members (room_id, username, joined_at) VALUES (?, ?, ?)",
+    );
+    addMember.run(roomId, selfName, now);
+    for (const rawMem of invitedList) {
+      const canonical = resolveCanonicalUsername(rawMem);
+      if (canonical.toLowerCase() !== selfName.toLowerCase()) {
+        addMember.run(roomId, canonical, now);
+      }
+    }
+
+    const room = db.prepare("SELECT * FROM chat_rooms WHERE id = ?").get(roomId);
+    return {
+      room: formatChatRoom(room, selfName),
+      recipients: getRoomMemberUsernames(roomId),
+    };
+  });
+}
+
+export function joinPrivateRoomByCode(username, rawCode) {
+  const selfName = resolveCanonicalUsername(username);
+  const code = String(rawCode || "").trim().toUpperCase();
+  if (!code) {
+    throw new ApiError(400, "VALIDATION_ERROR", "Vui lòng nhập mã mời phòng chat.");
+  }
+
+  return withTransaction(() => {
+    const room = db
+      .prepare("SELECT * FROM chat_rooms WHERE type = 'private' AND UPPER(invite_code) = ?")
+      .get(code);
+    if (!room) {
+      throw new ApiError(404, "NOT_FOUND", "Không tìm thấy phòng riêng với mã mời này.");
+    }
+    const existingMember = db
+      .prepare(
+        "SELECT 1 FROM chat_room_members WHERE room_id = ? AND LOWER(username) = LOWER(?)",
+      )
+      .get(room.id, selfName);
+    if (!existingMember) {
+      db.prepare(
+        "INSERT INTO chat_room_members (room_id, username, joined_at) VALUES (?, ?, ?)",
+      ).run(room.id, selfName, Date.now());
+    }
+    return {
+      room: formatChatRoom(room, selfName),
+      recipients: getRoomMemberUsernames(room.id),
+    };
+  });
+}
+
+export function inviteUserToPrivateRoom(actorUsername, roomId, rawTarget) {
+  const targetClean = String(rawTarget || "").trim();
+  if (!targetClean || !CHAT_USERNAME_RE.test(targetClean)) {
+    throw new ApiError(400, "VALIDATION_ERROR", "Tên người chơi muốn mời không hợp lệ.");
+  }
+  const targetName = resolveCanonicalUsername(targetClean);
+
+  return withTransaction(() => {
+    const { room } = assertChatRoomAccess(roomId, actorUsername);
+    if (room.type !== "private") {
+      throw new ApiError(400, "VALIDATION_ERROR", "Chỉ có thể mời thành viên vào phòng chat riêng.");
+    }
+    const existing = db
+      .prepare(
+        "SELECT 1 FROM chat_room_members WHERE room_id = ? AND LOWER(username) = LOWER(?)",
+      )
+      .get(room.id, targetName);
+    if (!existing) {
+      db.prepare(
+        "INSERT INTO chat_room_members (room_id, username, joined_at) VALUES (?, ?, ?)",
+      ).run(room.id, targetName, Date.now());
+    }
+    const updatedRoom = db.prepare("SELECT * FROM chat_rooms WHERE id = ?").get(room.id);
+    return {
+      room: formatChatRoom(updatedRoom, actorUsername),
+      invitedUsername: targetName,
+      recipients: getRoomMemberUsernames(room.id),
+    };
+  });
+}
+
+function hydrateMessageRow(row, briefMap) {
+  const dec = decryptChatPayload({
+    cipherText: row.payload_enc,
+    iv: row.iv,
+    authTag: row.auth_tag,
+    roomId: row.room_id,
+  });
+  const senderBrief = briefMap.get(String(row.sender).toLowerCase()) || {
+    username: row.sender,
+    displayName: row.sender,
+    avatarUrl: "",
+    role: "user",
+  };
+  return {
+    id: Number(row.id),
+    roomId: row.room_id,
+    sender: senderBrief.username,
+    senderDisplayName: senderBrief.displayName,
+    senderAvatarUrl: senderBrief.avatarUrl,
+    senderRole: senderBrief.role,
+    text: dec.text,
+    mediaType: dec.mediaType,
+    mediaUrl: dec.mediaUrl,
+    mimeType: dec.mimeType,
+    mediaSize: dec.mediaSize,
+    encrypted: true,
+    encAlg: row.enc_alg || CHAT_ENC_ALG,
+    createdAt: Number(row.created_at),
+  };
+}
+
+export function listChatMessages(roomId, username, { limit = 60, beforeId = null } = {}) {
+  const { room } = assertChatRoomAccess(roomId, username);
+  const safeLimit = Math.min(100, Math.max(1, Number(limit) || 60));
+
+  const rows =
+    beforeId && Number.isFinite(Number(beforeId))
+      ? db
+          .prepare(
+            `SELECT * FROM chat_messages
+             WHERE room_id = ? AND id < ?
+             ORDER BY id DESC
+             LIMIT ?`,
+          )
+          .all(room.id, Number(beforeId), safeLimit)
+      : db
+          .prepare(
+            `SELECT * FROM chat_messages
+             WHERE room_id = ?
+             ORDER BY id DESC
+             LIMIT ?`,
+          )
+          .all(room.id, safeLimit);
+
+  rows.reverse();
+  const briefMap = getPlayerBriefMap(rows.map((r) => r.sender));
+  return rows.map((r) => hydrateMessageRow(r, briefMap));
+}
+
+export function createChatMessage(
+  roomId,
+  senderUsername,
+  { text = "", mediaType = "", mediaUrl = "", fileName = "", mimeType = "", mediaSize = 0 } = {},
+) {
+  const { room, members } = assertChatRoomAccess(roomId, senderUsername);
+  const cleanText = String(text || "").trim().slice(0, 2000);
+  const cleanMediaType = mediaType === "image" || mediaType === "video" ? mediaType : "";
+  const cleanMediaUrl = String(mediaUrl || "").trim().slice(0, 500);
+  const cleanFileName = String(fileName || "").trim().slice(0, 200);
+  const cleanMimeType = String(mimeType || "").trim().slice(0, 120);
+  const cleanMediaSize = Math.max(0, Math.floor(Number(mediaSize) || 0));
+
+  if (!cleanText && !cleanMediaUrl) {
+    throw new ApiError(400, "VALIDATION_ERROR", "Vui lòng nhập nội dung tin nhắn hoặc đính kèm ảnh/video.");
+  }
+
+  if (cleanMediaUrl) {
+    const expectedPrefix = `/api/chat/media/${encodeURIComponent(room.id)}/`;
+    if (!cleanMediaUrl.startsWith(expectedPrefix) && !cleanMediaUrl.startsWith("/static/")) {
+      throw new ApiError(400, "INVALID_MEDIA_URL", "Tệp đính kèm không thuộc phòng chat này.");
+    }
+  }
+
+  const canonicalSender = resolveCanonicalUsername(senderUsername);
+  const enc = encryptChatPayload(
+    {
+      text: cleanText,
+      mediaType: cleanMediaType,
+      mediaUrl: cleanMediaUrl,
+      fileName: cleanFileName,
+      mimeType: cleanMimeType,
+      mediaSize: cleanMediaSize,
+    },
+    room.id,
+  );
+
+  const now = Date.now();
+  const insertedRow = withTransaction(() => {
+    const res = db
+      .prepare(
+        `INSERT INTO chat_messages (room_id, sender, payload_enc, iv, auth_tag, enc_alg, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(room.id, canonicalSender, enc.cipherText, enc.iv, enc.authTag, enc.alg, now);
+
+    db.prepare("UPDATE chat_rooms SET updated_at = ? WHERE id = ?").run(now, room.id);
+    return db.prepare("SELECT * FROM chat_messages WHERE id = ?").get(res.lastInsertRowid);
+  });
+
+  const briefMap = getPlayerBriefMap([canonicalSender]);
+  return {
+    message: hydrateMessageRow(insertedRow, briefMap),
+    recipients: room.type === "public" ? null : members,
+  };
+}
+
+export function deleteChatMessage(roomId, messageId, actorUsername, isAdmin = false) {
+  const { room, members } = assertChatRoomAccess(roomId, actorUsername);
+  const row = db
+    .prepare("SELECT * FROM chat_messages WHERE id = ? AND room_id = ?")
+    .get(Number(messageId), room.id);
+  if (!row) {
+    throw new ApiError(404, "NOT_FOUND", "Không tìm thấy tin nhắn.");
+  }
+  if (!isAdmin && row.sender.toLowerCase() !== actorUsername.toLowerCase()) {
+    throw new ApiError(403, "FORBIDDEN", "Bạn chỉ có thể xóa tin nhắn của chính mình.");
+  }
+
+  const dec = decryptChatPayload({
+    cipherText: row.payload_enc,
+    iv: row.iv,
+    authTag: row.auth_tag,
+    roomId: room.id,
+  });
+
+  db.prepare("DELETE FROM chat_messages WHERE id = ?").run(row.id);
+  return {
+    id: Number(row.id),
+    roomId: room.id,
+    fileName: dec.fileName || "",
+    recipients: room.type === "public" ? null : members,
+  };
+}
+
+export function listChatUsers(query = "") {
+  const q = String(query || "").trim().toLowerCase();
+  const profiles = listCommunityProfiles(60);
+  if (!q) return profiles;
+  return profiles.filter(
+    (p) =>
+      p.username.toLowerCase().includes(q) ||
+      (p.displayName && p.displayName.toLowerCase().includes(q)),
+  );
+}
+
+const EMOTE_CODE_RE = /^[a-z0-9_]{2,24}$/;
+
+function formatEmoteRow(row) {
+  return {
+    id: row.id,
+    code: row.code,
+    label: row.label || row.code,
+    imageUrl: row.image_url,
+    mimeType: row.mime_type || "",
+    createdBy: row.created_by,
+    createdAt: Number(row.created_at),
+  };
+}
+
+export function listChatEmotes() {
+  return db
+    .prepare(
+      `SELECT id, code, label, image_url, mime_type, created_by, created_at
+       FROM chat_emotes
+       ORDER BY created_at DESC`,
+    )
+    .all()
+    .map(formatEmoteRow);
+}
+
+export function createChatEmote(
+  creatorUsername,
+  { code, label = "", imageUrl = "", fileName = "", mimeType = "" } = {},
+) {
+  const cleanCode = String(code || "")
+    .trim()
+    .replace(/^:+|:+$/g, "")
+    .toLowerCase();
+  if (!EMOTE_CODE_RE.test(cleanCode)) {
+    throw new ApiError(
+      400,
+      "VALIDATION_ERROR",
+      "Mã emote chỉ gồm 2-24 ký tự chữ thường, số hoặc gạch dưới (_).",
+    );
+  }
+
+  const cleanImageUrl = normalizeProfileMediaUrl(
+    imageUrl,
+    "/api/chat/emotes/media/",
+    "hình ảnh emote",
+    { allowGif: true },
+  );
+  if (!cleanImageUrl) {
+    throw new ApiError(400, "VALIDATION_ERROR", "Vui lòng tải lên hình ảnh hoặc GIF cho emote.");
+  }
+
+  const dup = db
+    .prepare("SELECT id FROM chat_emotes WHERE LOWER(code) = LOWER(?)")
+    .get(cleanCode);
+  if (dup) {
+    throw new ApiError(
+      409,
+      "DUPLICATE_EMOTE",
+      `Mã emote :${cleanCode}: đã tồn tại, hãy chọn mã khác.`,
+    );
+  }
+
+  const id = `em_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+  const cleanLabel = String(label || cleanCode).trim().slice(0, 40) || cleanCode;
+  const canonicalCreator = resolveCanonicalUsername(creatorUsername);
+  const now = Date.now();
+
+  db.prepare(
+    `INSERT INTO chat_emotes (id, code, label, image_url, file_name, mime_type, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    cleanCode,
+    cleanLabel,
+    cleanImageUrl,
+    String(fileName || "").slice(0, 200),
+    String(mimeType || "").slice(0, 120),
+    canonicalCreator,
+    now,
+  );
+
+  const inserted = db.prepare("SELECT * FROM chat_emotes WHERE id = ?").get(id);
+  return formatEmoteRow(inserted);
+}
+
+export function deleteChatEmote(emoteId, actorUsername, isAdmin = false) {
+  const row = db.prepare("SELECT * FROM chat_emotes WHERE id = ?").get(String(emoteId || "").trim());
+  if (!row) {
+    throw new ApiError(404, "NOT_FOUND", "Không tìm thấy emote.");
+  }
+  if (!isAdmin && row.created_by.toLowerCase() !== String(actorUsername || "").toLowerCase()) {
+    throw new ApiError(403, "FORBIDDEN", "Bạn chỉ có thể xóa emote do chính mình tạo.");
+  }
+  db.prepare("DELETE FROM chat_emotes WHERE id = ?").run(row.id);
+  return {
+    id: row.id,
+    code: row.code,
+    fileName: row.file_name || "",
+  };
+}
+
+/* ==================== UTILITIES: MUSIC PLAYER ==================== */
+
+const DIRECT_AUDIO_EXT_RE = /\.(mp3|ogg|wav|m4a|flac|aac|opus|webm)$/i;
+
+export function parseMusicLink(rawUrl) {
+  const cleanUrl = String(rawUrl || "").trim().slice(0, 700);
+  if (!cleanUrl) {
+    throw new ApiError(400, "VALIDATION_ERROR", "Vui lòng dán đường dẫn nhạc (YouTube, Spotify, SoundCloud...).");
+  }
+  let parsed;
+  try {
+    parsed = new URL(cleanUrl);
+  } catch {
+    throw new ApiError(400, "INVALID_URL", "Đường dẫn nhạc không hợp lệ.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new ApiError(400, "INVALID_URL", "Chỉ hỗ trợ đường dẫn http hoặc https.");
+  }
+
+  const host = parsed.hostname.replace(/^www\./, "").toLowerCase();
+
+  if (
+    host === "youtube.com" ||
+    host === "m.youtube.com" ||
+    host === "music.youtube.com" ||
+    host === "youtu.be"
+  ) {
+    let vid = "";
+    if (host === "youtu.be") {
+      vid = parsed.pathname.replace(/^\/+/, "").split("/")[0] || "";
+    } else if (parsed.pathname.startsWith("/shorts/")) {
+      vid = parsed.pathname.split("/")[2] || "";
+    } else if (parsed.pathname.startsWith("/embed/")) {
+      vid = parsed.pathname.split("/")[2] || "";
+    } else if (parsed.pathname.startsWith("/live/")) {
+      vid = parsed.pathname.split("/")[2] || "";
+    } else {
+      vid = parsed.searchParams.get("v") || "";
+    }
+    const listId = parsed.searchParams.get("list") || "";
+    if (vid && /^[a-zA-Z0-9_-]{6,20}$/.test(vid)) {
+      return {
+        provider: "youtube",
+        sourceUrl: cleanUrl,
+        embedUrl: `https://www.youtube.com/embed/${vid}?autoplay=1`,
+        thumbnailUrl: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+        defaultTitle: "YouTube Track",
+      };
+    }
+    if (listId && /^[a-zA-Z0-9_-]{10,60}$/.test(listId)) {
+      return {
+        provider: "youtube",
+        sourceUrl: cleanUrl,
+        embedUrl: `https://www.youtube.com/embed/videoseries?list=${encodeURIComponent(listId)}&autoplay=1`,
+        thumbnailUrl: "",
+        defaultTitle: "YouTube Playlist",
+      };
+    }
+  }
+
+  if (host === "open.spotify.com") {
+    const match = /^(?:\/intl-[a-z-]+)?\/(track|album|playlist|episode|show)\/([a-zA-Z0-9]+)/i.exec(
+      parsed.pathname,
+    );
+    if (match) {
+      const kind = match[1].toLowerCase();
+      const id = match[2];
+      return {
+        provider: "spotify",
+        sourceUrl: cleanUrl,
+        embedUrl: `https://open.spotify.com/embed/${kind}/${id}?utm_source=generator&theme=0`,
+        thumbnailUrl: "",
+        defaultTitle: `Spotify ${kind}`,
+      };
+    }
+  }
+
+  if (host === "soundcloud.com" || host === "m.soundcloud.com" || host === "on.soundcloud.com") {
+    return {
+      provider: "soundcloud",
+      sourceUrl: cleanUrl,
+      embedUrl: `https://w.soundcloud.com/player/?url=${encodeURIComponent(cleanUrl)}&color=%23ff5500&auto_play=true&hide_related=false&show_comments=false&show_user=true&show_reposts=false&show_teaser=true&visual=true`,
+      thumbnailUrl: "",
+      defaultTitle: "SoundCloud Track",
+    };
+  }
+
+  if (host === "music.apple.com") {
+    return {
+      provider: "apple",
+      sourceUrl: cleanUrl,
+      embedUrl: `https://embed.music.apple.com${parsed.pathname}${parsed.search}`,
+      thumbnailUrl: "",
+      defaultTitle: "Apple Music",
+    };
+  }
+
+  if (DIRECT_AUDIO_EXT_RE.test(parsed.pathname)) {
+    const fname = decodeURIComponent(path.basename(parsed.pathname)) || "Audio Track";
+    return {
+      provider: "audio",
+      sourceUrl: cleanUrl,
+      embedUrl: cleanUrl,
+      thumbnailUrl: "",
+      defaultTitle: fname,
+    };
+  }
+
+  throw new ApiError(
+    400,
+    "UNSUPPORTED_MUSIC_URL",
+    "Chưa hỗ trợ liên kết này. Hãy dán link YouTube, Spotify, SoundCloud, Apple Music hoặc tệp âm thanh (.mp3/.ogg/.wav/.m4a).",
+  );
+}
+
+function formatMusicRow(row) {
+  return {
+    id: row.id,
+    addedBy: row.added_by,
+    title: row.title,
+    sourceUrl: row.source_url,
+    embedUrl: row.embed_url,
+    provider: row.provider,
+    thumbnailUrl: row.thumbnail_url || "",
+    note: row.note || "",
+    createdAt: Number(row.created_at),
+  };
+}
+
+function seedMusicIfEmpty() {
+  const row = db.prepare("SELECT COUNT(*) AS cnt FROM music_tracks").get();
+  if (row.cnt > 0) return;
+  const now = Date.now();
+  const seeds = [
+    {
+      id: "mus_seed_c418",
+      title: "C418 — Sweden (Minecraft Calm Chill)",
+      url: "https://www.youtube.com/watch?v=aBkTkxKDduc",
+      note: "Nhạc nền Minecraft thư giãn khi xây nhà & mở rương",
+    },
+    {
+      id: "mus_seed_lofi",
+      title: "Lofi Hip Hop Radio — Beats to Build/Relax",
+      url: "https://www.youtube.com/watch?v=jfKfPfyJRdk",
+      note: "Lofi radio trực tiếp cho anh em farm đêm",
+    },
+    {
+      id: "mus_seed_sc",
+      title: "SoundCloud — Chill Voxel Vibes",
+      url: "https://soundcloud.com/nocopyrightsounds/elektronomia-sky-high-ncs-release",
+      note: "NCS Sky High khuấy động không khí Battle",
+    },
+  ];
+  const stmt = db.prepare(
+    `INSERT INTO music_tracks (id, added_by, title, source_url, embed_url, provider, thumbnail_url, note, created_at)
+     VALUES (?, 'JellyVale', ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  seeds.forEach((s, idx) => {
+    const p = parseMusicLink(s.url);
+    stmt.run(
+      s.id,
+      s.title,
+      p.sourceUrl,
+      p.embedUrl,
+      p.provider,
+      p.thumbnailUrl,
+      s.note,
+      now - (seeds.length - idx) * 60000,
+    );
+  });
+}
+
+seedMusicIfEmpty();
+
+export function listMusicTracks() {
+  return db
+    .prepare("SELECT * FROM music_tracks ORDER BY created_at DESC LIMIT 100")
+    .all()
+    .map(formatMusicRow);
+}
+
+export function addMusicTrack(username, { url, title = "", note = "" } = {}) {
+  const parsed = parseMusicLink(url);
+  const cleanTitle = String(title || "").trim().slice(0, 120) || parsed.defaultTitle;
+  const cleanNote = String(note || "").trim().slice(0, 200);
+  const canonicalUser = resolveCanonicalUsername(username);
+  const id = `mus_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+  const now = Date.now();
+
+  db.prepare(
+    `INSERT INTO music_tracks (id, added_by, title, source_url, embed_url, provider, thumbnail_url, note, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    canonicalUser,
+    cleanTitle,
+    parsed.sourceUrl,
+    parsed.embedUrl,
+    parsed.provider,
+    parsed.thumbnailUrl,
+    cleanNote,
+    now,
+  );
+
+  return formatMusicRow(db.prepare("SELECT * FROM music_tracks WHERE id = ?").get(id));
+}
+
+export function deleteMusicTrack(trackId, actorUsername, isAdmin = false) {
+  const row = db
+    .prepare("SELECT * FROM music_tracks WHERE id = ?")
+    .get(String(trackId || "").trim());
+  if (!row) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy bài nhạc.");
+  if (!isAdmin && row.added_by.toLowerCase() !== String(actorUsername || "").toLowerCase()) {
+    throw new ApiError(403, "FORBIDDEN", "Bạn chỉ có thể xóa bài nhạc do chính mình thêm.");
+  }
+  db.prepare("DELETE FROM music_tracks WHERE id = ?").run(row.id);
+  return { id: row.id };
+}
+
+/* ==================== UTILITIES: BUILDER HIRING ==================== */
+
+function hydrateBuildJobs(jobRows) {
+  if (!jobRows.length) return [];
+  const jobIds = jobRows.map((j) => j.id);
+  const placeholders = jobIds.map(() => "?").join(",");
+  const appRows = db
+    .prepare(
+      `SELECT * FROM build_applications
+       WHERE job_id IN (${placeholders})
+       ORDER BY created_at ASC`,
+    )
+    .all(...jobIds);
+
+  const usernames = [
+    ...jobRows.map((j) => j.owner),
+    ...appRows.map((a) => a.applicant),
+  ];
+  const briefMap = getPlayerBriefMap(usernames);
+
+  const appsByJob = new Map();
+  for (const a of appRows) {
+    if (!appsByJob.has(a.job_id)) appsByJob.set(a.job_id, []);
+    const brief = briefMap.get(String(a.applicant).toLowerCase()) || {
+      username: a.applicant,
+      displayName: a.applicant,
+      avatarUrl: "",
+      role: "user",
+    };
+    appsByJob.get(a.job_id).push({
+      id: Number(a.id),
+      jobId: a.job_id,
+      applicant: brief.username,
+      applicantDisplayName: brief.displayName,
+      applicantAvatarUrl: brief.avatarUrl,
+      note: a.note || "",
+      status: a.status,
+      payoutAmount: Number(a.payout_amount || 0),
+      createdAt: Number(a.created_at),
+    });
+  }
+
+  return jobRows.map((j) => {
+    const ownerBrief = briefMap.get(String(j.owner).toLowerCase()) || {
+      username: j.owner,
+      displayName: j.owner,
+      avatarUrl: "",
+      role: "user",
+    };
+    const apps = appsByJob.get(j.id) || [];
+    let payoutSummary = [];
+    try {
+      payoutSummary = JSON.parse(j.payout_summary_json || "[]");
+    } catch {
+      payoutSummary = [];
+    }
+    return {
+      id: j.id,
+      owner: ownerBrief.username,
+      ownerProfile: ownerBrief,
+      title: j.title,
+      description: j.description || "",
+      blueprintUrl: j.blueprint_url || "",
+      budget: Number(j.budget),
+      maxBuilders: Number(j.max_builders || 1),
+      locationHint: j.location_hint || "",
+      status: j.status,
+      acceptedCount: apps.filter((a) => a.status === "accepted").length,
+      applications: apps,
+      payoutSummary,
+      createdAt: Number(j.created_at),
+      completedAt: Number(j.completed_at || 0),
+    };
+  });
+}
+
+function getHydratedJobById(jobId) {
+  const row = db.prepare("SELECT * FROM build_jobs WHERE id = ?").get(jobId);
+  if (!row) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy đơn thuê xây nhà.");
+  return hydrateBuildJobs([row])[0];
+}
+
+export function listBuildJobs() {
+  const rows = db
+    .prepare("SELECT * FROM build_jobs ORDER BY created_at DESC LIMIT 80")
+    .all();
+  return hydrateBuildJobs(rows);
+}
+
+export function createBuildJob(
+  ownerUsername,
+  {
+    title,
+    description = "",
+    blueprintUrl = "",
+    blueprintFile = "",
+    budget,
+    maxBuilders = 1,
+    locationHint = "",
+  } = {},
+) {
+  const cleanTitle = String(title || "").trim().slice(0, 120);
+  if (cleanTitle.length < 3) {
+    throw new ApiError(400, "VALIDATION_ERROR", "Tiêu đề bản thiết kế cần ít nhất 3 ký tự.");
+  }
+  const cleanBudget = Math.floor(Number(budget));
+  if (!Number.isFinite(cleanBudget) || cleanBudget < 100 || cleanBudget > 100000000) {
+    throw new ApiError(
+      400,
+      "VALIDATION_ERROR",
+      "Thù lao Coin phải từ 100 đến 100.000.000 Coin.",
+    );
+  }
+  const cleanMax = Math.floor(Number(maxBuilders));
+  if (!Number.isFinite(cleanMax) || cleanMax < 1 || cleanMax > 10) {
+    throw new ApiError(400, "VALIDATION_ERROR", "Số thợ cần tuyển phải từ 1 đến 10 người.");
+  }
+
+  const cleanBlueprintUrl = blueprintUrl
+    ? normalizeProfileMediaUrl(blueprintUrl, "/api/builders/media/", "ảnh bản thiết kế", {
+        allowGif: true,
+      })
+    : "";
+  if (!cleanBlueprintUrl) {
+    throw new ApiError(
+      400,
+      "VALIDATION_ERROR",
+      "Vui lòng tải ảnh bản thiết kế nhà hoặc dán đường dẫn ảnh.",
+    );
+  }
+
+  let resolvedFile = String(blueprintFile || "").trim().slice(0, 200);
+  if (!resolvedFile && cleanBlueprintUrl.startsWith("/api/builders/media/")) {
+    resolvedFile = path.basename(
+      decodeURIComponent(cleanBlueprintUrl.slice("/api/builders/media/".length)),
+    );
+  }
+
+  const canonicalOwner = resolveCanonicalUsername(ownerUsername);
+  const id = `bld_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+  const now = Date.now();
+
+  db.prepare(
+    `INSERT INTO build_jobs
+       (id, owner, title, description, blueprint_url, blueprint_file, budget, max_builders, location_hint, status, payout_summary_json, created_at, completed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', '[]', ?, 0)`,
+  ).run(
+    id,
+    canonicalOwner,
+    cleanTitle,
+    String(description || "").trim().slice(0, 1000),
+    cleanBlueprintUrl,
+    resolvedFile,
+    cleanBudget,
+    cleanMax,
+    String(locationHint || "").trim().slice(0, 100),
+    now,
+  );
+
+  return getHydratedJobById(id);
+}
+
+export function applyToBuildJob(jobId, applicantUsername, { note = "" } = {}) {
+  const cleanJobId = String(jobId || "").trim();
+  const canonicalApplicant = resolveCanonicalUsername(applicantUsername);
+  return withTransaction(() => {
+    const job = db.prepare("SELECT * FROM build_jobs WHERE id = ?").get(cleanJobId);
+    if (!job) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy đơn thuê xây nhà.");
+    if (job.status !== "open" && job.status !== "in_progress") {
+      throw new ApiError(409, "JOB_CLOSED", "Đơn thuê xây nhà này đã hoàn thành hoặc bị hủy.");
+    }
+    if (job.owner.toLowerCase() === canonicalApplicant.toLowerCase()) {
+      throw new ApiError(400, "VALIDATION_ERROR", "Bạn không thể tự ứng tuyển vào đơn thuê của chính mình.");
+    }
+    const dup = db
+      .prepare("SELECT id FROM build_applications WHERE job_id = ? AND LOWER(applicant) = LOWER(?)")
+      .get(cleanJobId, canonicalApplicant);
+    if (dup) {
+      throw new ApiError(409, "ALREADY_APPLIED", "Bạn đã apply đơn xây nhà này rồi.");
+    }
+    db.prepare(
+      `INSERT INTO build_applications (job_id, applicant, note, status, payout_amount, created_at)
+       VALUES (?, ?, ?, 'pending', 0, ?)`,
+    ).run(cleanJobId, canonicalApplicant, String(note || "").trim().slice(0, 300), Date.now());
+    return getHydratedJobById(cleanJobId);
+  });
+}
+
+export function withdrawBuildApplication(jobId, applicantUsername) {
+  const cleanJobId = String(jobId || "").trim();
+  return withTransaction(() => {
+    const job = db.prepare("SELECT * FROM build_jobs WHERE id = ?").get(cleanJobId);
+    if (!job) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy đơn thuê xây nhà.");
+    if (job.status === "completed") {
+      throw new ApiError(409, "JOB_CLOSED", "Đơn đã hoàn thành, không thể hủy ứng tuyển.");
+    }
+    const app = db
+      .prepare("SELECT * FROM build_applications WHERE job_id = ? AND LOWER(applicant) = LOWER(?)")
+      .get(cleanJobId, applicantUsername);
+    if (!app) throw new ApiError(404, "NOT_FOUND", "Bạn chưa apply đơn này.");
+    if (app.status === "accepted") {
+      throw new ApiError(
+        409,
+        "ALREADY_ACCEPTED",
+        "Bạn đã được người thuê nhận làm thợ, hãy liên hệ chủ đơn nếu cần rút.",
+      );
+    }
+    db.prepare("DELETE FROM build_applications WHERE id = ?").run(app.id);
+    return getHydratedJobById(cleanJobId);
+  });
+}
+
+export function decideBuildApplication(jobId, appId, ownerUsername, decision) {
+  const cleanDecision = String(decision || "").trim().toLowerCase();
+  if (cleanDecision !== "accepted" && cleanDecision !== "rejected") {
+    throw new ApiError(400, "VALIDATION_ERROR", "Trạng thái duyệt phải là 'accepted' hoặc 'rejected'.");
+  }
+  const cleanJobId = String(jobId || "").trim();
+
+  return withTransaction(() => {
+    const job = db.prepare("SELECT * FROM build_jobs WHERE id = ?").get(cleanJobId);
+    if (!job) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy đơn thuê xây nhà.");
+    if (job.owner.toLowerCase() !== String(ownerUsername || "").toLowerCase()) {
+      throw new ApiError(403, "FORBIDDEN", "Chỉ người đăng đơn thuê mới có quyền duyệt thợ.");
+    }
+    if (job.status === "completed" || job.status === "cancelled") {
+      throw new ApiError(409, "JOB_CLOSED", "Đơn đã kết thúc, không thể thay đổi danh sách thợ.");
+    }
+    const app = db
+      .prepare("SELECT * FROM build_applications WHERE id = ? AND job_id = ?")
+      .get(Number(appId), cleanJobId);
+    if (!app) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy đơn ứng tuyển.");
+
+    if (cleanDecision === "accepted" && app.status !== "accepted") {
+      const cnt = db
+        .prepare("SELECT COUNT(*) AS cnt FROM build_applications WHERE job_id = ? AND status = 'accepted'")
+        .get(cleanJobId).cnt;
+      if (cnt >= job.max_builders) {
+        throw new ApiError(
+          409,
+          "MAX_BUILDERS_REACHED",
+          `Đã nhận đủ tối đa ${job.max_builders} thợ cho đơn này.`,
+        );
+      }
+    }
+
+    db.prepare("UPDATE build_applications SET status = ? WHERE id = ?").run(cleanDecision, app.id);
+
+    const acceptedAfter = db
+      .prepare("SELECT COUNT(*) AS cnt FROM build_applications WHERE job_id = ? AND status = 'accepted'")
+      .get(cleanJobId).cnt;
+    const nextStatus = acceptedAfter > 0 ? "in_progress" : "open";
+    db.prepare("UPDATE build_jobs SET status = ? WHERE id = ?").run(nextStatus, cleanJobId);
+
+    return getHydratedJobById(cleanJobId);
+  });
+}
+
+export function completeBuildJobTx(jobId, ownerUsername, { payouts = null, builders = null } = {}) {
+  const cleanJobId = String(jobId || "").trim();
+
+  return withTransaction(() => {
+    const job = db.prepare("SELECT * FROM build_jobs WHERE id = ?").get(cleanJobId);
+    if (!job) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy đơn thuê xây nhà.");
+    if (job.owner.toLowerCase() !== String(ownerUsername || "").toLowerCase()) {
+      throw new ApiError(403, "FORBIDDEN", "Chỉ người thuê mới có thể xác nhận hoàn thành và trả Coin.");
+    }
+    if (job.status === "completed" || job.status === "cancelled") {
+      throw new ApiError(409, "ALREADY_COMPLETED", "Đơn thuê xây nhà này đã được hoàn thành hoặc hủy.");
+    }
+
+    const apps = db
+      .prepare("SELECT * FROM build_applications WHERE job_id = ? ORDER BY created_at ASC")
+      .all(cleanJobId);
+    if (!apps.length) {
+      throw new ApiError(400, "NO_APPLICANTS", "Chưa có người chơi nào apply xây nhà cho đơn này.");
+    }
+
+    const appByLower = new Map(apps.map((a) => [a.applicant.toLowerCase(), a]));
+    const budget = Number(job.budget);
+    let normalizedPayouts = [];
+
+    if (Array.isArray(payouts) && payouts.length > 0) {
+      const seen = new Set();
+      let sum = 0;
+      for (const entry of payouts) {
+        const rawUser = String(entry?.username || "").trim();
+        const appRow = appByLower.get(rawUser.toLowerCase());
+        if (!appRow) {
+          throw new ApiError(400, "INVALID_BUILDER", `Người chơi "${rawUser}" chưa apply vào đơn này.`);
+        }
+        const key = appRow.applicant.toLowerCase();
+        if (seen.has(key)) {
+          throw new ApiError(400, "DUPLICATE_BUILDER", "Danh sách trả thưởng bị trùng người nhận.");
+        }
+        seen.add(key);
+        const amt = Math.floor(Number(entry?.amount));
+        if (!Number.isFinite(amt) || amt <= 0) {
+          throw new ApiError(400, "VALIDATION_ERROR", "Số Coin thưởng cho mỗi thợ phải lớn hơn 0.");
+        }
+        sum += amt;
+        normalizedPayouts.push({ username: appRow.applicant, amount: amt });
+      }
+      if (sum !== budget) {
+        throw new ApiError(
+          400,
+          "BUDGET_MISMATCH",
+          `Tổng tiền chia (${formatCoin(sum)} Coin) phải bằng đúng ngân sách đơn (${formatCoin(budget)} Coin).`,
+        );
+      }
+    } else {
+      let targetUsernames = [];
+      if (Array.isArray(builders) && builders.length > 0) {
+        const seen = new Set();
+        for (const rawUser of builders) {
+          const appRow = appByLower.get(String(rawUser || "").trim().toLowerCase());
+          if (!appRow) {
+            throw new ApiError(400, "INVALID_BUILDER", `Người chơi "${rawUser}" chưa apply vào đơn này.`);
+          }
+          const key = appRow.applicant.toLowerCase();
+          if (!seen.has(key)) {
+            seen.add(key);
+            targetUsernames.push(appRow.applicant);
+          }
+        }
+      } else {
+        targetUsernames = apps.filter((a) => a.status === "accepted").map((a) => a.applicant);
+      }
+
+      if (!targetUsernames.length) {
+        throw new ApiError(
+          400,
+          "NO_BUILDERS_SELECTED",
+          "Hãy chọn ít nhất 1 thợ xây đã apply để trả thưởng Coin.",
+        );
+      }
+
+      const n = targetUsernames.length;
+      const base = Math.floor(budget / n);
+      const rem = budget % n;
+      normalizedPayouts = targetUsernames.map((uname, idx) => ({
+        username: uname,
+        amount: idx === 0 ? base + rem : base,
+      }));
+    }
+
+    const totalPayout = normalizedPayouts.reduce((s, p) => s + p.amount, 0);
+    const ownerPlayer = db
+      .prepare("SELECT * FROM players WHERE LOWER(username) = LOWER(?)")
+      .get(job.owner);
+    if (!ownerPlayer) {
+      throw new ApiError(401, "UNAUTHORIZED", "Không tìm thấy tài khoản người thuê.");
+    }
+    if (Number(ownerPlayer.balance) < totalPayout) {
+      throw new ApiError(
+        400,
+        "INSUFFICIENT_BALANCE",
+        `Số dư Coin không đủ để trả thưởng (cần ${formatCoin(totalPayout)} Coin, hiện có ${formatCoin(ownerPlayer.balance)} Coin).`,
+      );
+    }
+
+    db.prepare("UPDATE players SET balance = balance - ? WHERE username = ?").run(
+      totalPayout,
+      ownerPlayer.username,
+    );
+
+    const now = Date.now();
+    for (const p of normalizedPayouts) {
+      const existingBuilder = db
+        .prepare("SELECT username FROM players WHERE LOWER(username) = LOWER(?)")
+        .get(p.username);
+      if (!existingBuilder) {
+        db.prepare(
+          `INSERT INTO players (username, password_hash, balance, last_bonus_at, created_at)
+           VALUES (?, 'pikamc-authme', ?, 0, ?)`,
+        ).run(p.username, p.amount, now);
+      } else {
+        db.prepare("UPDATE players SET balance = balance + ? WHERE username = ?").run(
+          p.amount,
+          existingBuilder.username,
+        );
+      }
+
+      db.prepare(
+        "UPDATE build_applications SET status = 'accepted', payout_amount = ? WHERE job_id = ? AND LOWER(applicant) = LOWER(?)",
+      ).run(p.amount, cleanJobId, p.username);
+    }
+
+    db.prepare(
+      `UPDATE build_jobs
+       SET status = 'completed', payout_summary_json = ?, completed_at = ?
+       WHERE id = ?`,
+    ).run(JSON.stringify(normalizedPayouts), now, cleanJobId);
+
+    const updatedOwner = db
+      .prepare("SELECT * FROM players WHERE username = ?")
+      .get(ownerPlayer.username);
+
+    return {
+      job: getHydratedJobById(cleanJobId),
+      user: formatPlayerRow(updatedOwner),
+      totalPayout,
+      payouts: normalizedPayouts,
+    };
+  });
+}
+
+export function cancelBuildJob(jobId, actorUsername, isAdmin = false) {
+  const cleanJobId = String(jobId || "").trim();
+  return withTransaction(() => {
+    const job = db.prepare("SELECT * FROM build_jobs WHERE id = ?").get(cleanJobId);
+    if (!job) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy đơn thuê xây nhà.");
+    if (!isAdmin && job.owner.toLowerCase() !== String(actorUsername || "").toLowerCase()) {
+      throw new ApiError(403, "FORBIDDEN", "Chỉ người đăng đơn hoặc Admin mới có thể hủy đơn.");
+    }
+    if (job.status === "completed") {
+      throw new ApiError(409, "ALREADY_COMPLETED", "Không thể hủy đơn đã hoàn thành & trả Coin.");
+    }
+    db.prepare("UPDATE build_jobs SET status = 'cancelled' WHERE id = ?").run(cleanJobId);
+    return {
+      job: getHydratedJobById(cleanJobId),
+      blueprintFile: job.blueprint_file || "",
+    };
+  });
+}
 

@@ -18,6 +18,17 @@ export interface UserState {
   role: UserRole;
   isOp: boolean;
   groups: string[];
+  displayName?: string;
+  bio?: string;
+  title?: string;
+  avatarUrl?: string;
+  avatarFrame?: string;
+  bannerTheme?: string;
+  bannerUrl?: string;
+  bannerPositionY?: number;
+  discord?: string;
+  createdAt?: number;
+  updatedAt?: number;
 }
 
 export interface InventoryItem {
@@ -49,6 +60,7 @@ interface AppContextValue {
   theme: "light" | "dark";
   toggleTheme: () => void;
   setCases: React.Dispatch<React.SetStateAction<JellyCase[]>>;
+  updateUserLocal: (next: UserState) => void;
   login: (username: string, password?: string) => Promise<{ error?: string }>;
   logout: () => void;
   openCase: (caseId: string) => Promise<{ wonItem?: CaseItemPoolEntry; error?: string }>;
@@ -448,6 +460,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         theme,
         toggleTheme,
         setCases,
+        updateUserLocal: persistUser,
         login,
         logout,
         openCase,
