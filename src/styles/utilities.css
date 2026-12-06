@@ -11,8 +11,18 @@
   padding: 24px 26px;
   background: hsl(var(--surface-elevated));
   border: 1px solid hsl(var(--border-subtle));
+  box-shadow: var(--card-shadow);
   display: grid;
   gap: 14px;
+  min-width: 0;
+}
+
+.mus-login-gate {
+  max-width: 620px;
+  margin: 24px auto;
+  text-align: center;
+  justify-items: center;
+  padding: 36px 28px;
 }
 
 .utl-hero-head {
@@ -40,13 +50,38 @@
 }
 
 .mus-paste-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 0.95fr) auto auto;
+  gap: 10px;
+  align-items: stretch;
 }
 
 .mus-paste-row .pf-input {
-  flex: 1 1 280px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.mus-paste-row > button {
+  white-space: nowrap;
+}
+
+.mus-inline-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.mus-inline-row .pf-input {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.mus-inline-row > button {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .mus-meta-row {
@@ -62,14 +97,20 @@
   align-items: start;
 }
 
+.mus-grid > * {
+  min-width: 0;
+}
+
 .mus-stage-card,
 .mus-list-card {
   border-radius: 18px;
   padding: 18px 20px;
   background: hsl(var(--surface-elevated));
   border: 1px solid hsl(var(--border-subtle));
+  box-shadow: var(--card-shadow);
   display: grid;
   gap: 14px;
+  min-width: 0;
 }
 
 .mus-player-box {
@@ -164,6 +205,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  min-width: 0;
   cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
@@ -194,6 +236,283 @@
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+.mus-hidden-engine {
+  position: fixed;
+  left: -9999px;
+  top: -9999px;
+  width: 200px;
+  height: 200px;
+  opacity: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.mus-now-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.mus-now-art {
+  width: 58px;
+  height: 58px;
+  border-radius: 12px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: #0b0e17;
+  border: 1px solid hsl(var(--border-subtle));
+}
+
+.mus-compact-embed {
+  width: 100%;
+  height: 84px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid hsl(var(--border-subtle));
+}
+
+.mus-compact-embed iframe {
+  width: 100%;
+  height: 84px;
+  border: 0;
+  display: block;
+}
+
+.mus-controls-bar {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: hsl(var(--surface-overlay));
+  border: 1px solid hsl(var(--border-subtle));
+  min-width: 0;
+}
+
+.mus-seek-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mus-clock {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: hsl(var(--text-muted));
+  min-width: 36px;
+}
+
+.mus-range {
+  flex: 1;
+  accent-color: hsl(var(--accent));
+  cursor: pointer;
+}
+
+.mus-btn-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mus-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid hsl(var(--border-strong));
+  background: hsl(var(--surface-raised));
+  color: inherit;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  font-size: 0.85rem;
+  transition: transform 0.14s ease, border-color 0.14s ease;
+}
+
+.mus-icon-btn:hover {
+  transform: translateY(-1px);
+  border-color: hsl(var(--accent));
+}
+
+.mus-icon-btn.is-primary {
+  background: hsl(var(--accent));
+  border-color: hsl(var(--accent));
+  color: #111827;
+  font-weight: 800;
+}
+
+.mus-synced-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  background: color-mix(in srgb, hsl(var(--positive)) 18%, transparent);
+  color: hsl(var(--positive));
+}
+
+.mus-room-box {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 14px;
+  background: hsl(var(--surface-overlay));
+  border: 1px solid hsl(var(--border-subtle));
+  min-width: 0;
+}
+
+.mus-room-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mus-room-code {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid hsl(var(--border-strong));
+  background: hsl(var(--surface-raised));
+  color: hsl(var(--accent-text));
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.mus-room-listeners {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mus-listener-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  background: hsl(var(--surface-raised));
+  border: 1px solid hsl(var(--border-subtle));
+  color: hsl(var(--text-muted));
+}
+
+.mus-listener-pill.is-online {
+  color: hsl(var(--text-primary));
+  border-color: color-mix(in srgb, hsl(var(--positive)) 50%, transparent);
+}
+
+.mus-room-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: hsl(var(--surface-raised));
+  border: 1px solid hsl(var(--border-subtle));
+  min-width: 0;
+}
+
+.mus-playlist-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.mus-playlist-chip-group {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: hsl(var(--surface-overlay));
+  border: 1px solid hsl(var(--border-strong));
+  overflow: hidden;
+}
+
+.mus-playlist-chip-group .jv-chip {
+  border: 0;
+  border-radius: 0;
+  transform: none;
+}
+
+.mus-playlist-chip-group .jv-chip:hover {
+  transform: none;
+}
+
+.mus-mini-player {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 60;
+  width: min(370px, calc(100vw - 32px));
+  border-radius: 14px;
+  background: hsl(var(--surface-elevated));
+  border: 1px solid hsl(var(--border-strong));
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
+  overflow: hidden;
+  backdrop-filter: blur(12px);
+}
+
+.mus-mini-progress {
+  height: 3px;
+  background: hsl(var(--accent));
+  transition: width 0.25s linear;
+}
+
+.mus-mini-body {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+}
+
+.mus-mini-thumb {
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.mus-mini-thumb-fallback {
+  display: grid;
+  place-items: center;
+  background: #0b0e17;
+  color: #fff;
+  font-size: 1rem;
+}
+
+.mus-mini-meta {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 1px;
+}
+
+.mus-mini-meta strong,
+.mus-mini-meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mus-mini-meta strong {
+  font-size: 0.82rem;
+}
+
+.mus-mini-meta span {
+  font-size: 0.72rem;
+  color: hsl(var(--text-muted));
+}
+
+.mus-mini-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 /* ==================== BUILDER HIRING ==================== */
@@ -398,8 +717,20 @@
 @media (max-width: 860px) {
   .mus-grid,
   .mus-meta-row,
+  .mus-paste-row,
   .bld-composer-grid {
     grid-template-columns: 1fr;
+  }
+
+  .mus-btn-row {
+    justify-content: flex-start;
+  }
+
+  .mus-mini-player {
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    width: auto;
   }
 
   .bld-jobs-grid {

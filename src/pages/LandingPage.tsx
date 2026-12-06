@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApp } from "../context/AppContext";
 import { CASES as FALLBACK_CASES, ChestVariant } from "../data/jellyvale";
-import { VoxelChestScene } from "../components/three/VoxelChestScene";
+
+const VoxelChestScene = lazy(() =>
+  import("../components/three/VoxelChestScene").then((m) => ({ default: m.VoxelChestScene })),
+);
 
 const HERO_CHESTS: { id: ChestVariant; label: string; accent: string; caseId: string }[] = [
   { id: "royal", label: "Hoàng gia", accent: "#fbbf24", caseId: "jelly-jackpot" },
@@ -115,12 +118,14 @@ export function LandingPage() {
                 <span className="jv-3d-badge" style={{ "--stage-accent": currentHero.accent } as React.CSSProperties}>
                   <i /> Kéo xoay 360°
                 </span>
-                <VoxelChestScene
-                  variant={currentHero.id}
-                  accentColor={currentHero.accent}
-                  phase="idle"
-                  height={360}
-                />
+                <Suspense fallback={<div style={{ height: 360 }} />}>
+                  <VoxelChestScene
+                    variant={currentHero.id}
+                    accentColor={currentHero.accent}
+                    phase="idle"
+                    height={360}
+                  />
+                </Suspense>
                 <div className="lp-chest-bar">
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     {HERO_CHESTS.map((ch) => (

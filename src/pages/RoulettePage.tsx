@@ -4,9 +4,9 @@ import { formatCoin } from "../data/jellyvale";
 import { RouletteSide, VoxelCoinScene } from "../components/three/VoxelCoinScene";
 
 const SIDES: { id: RouletteSide; label: string; mult: number; color: string; hint: string }[] = [
-  { id: "village", label: "Ngôi Làng", mult: 2, color: "#10b981", hint: "46.7%" },
-  { id: "steve", label: "Steve", mult: 2, color: "#38bdf8", hint: "46.7%" },
-  { id: "pillager", label: "Pillager", mult: 14, color: "#a855f7", hint: "6.6% Jackpot" },
+  { id: "village", label: "Ngôi Làng", mult: 2, color: "#10b981", hint: "Tỉ lệ thắng · 25%" },
+  { id: "steve", label: "Steve", mult: 2, color: "#38bdf8", hint: "Tỉ lệ thắng · 25%" },
+  { id: "pillager", label: "Pillager", mult: 14, color: "#a855f7", hint: "Tỉ lệ thắng · 2% (1/50)" },
 ];
 
 export function RoulettePage() {
@@ -81,7 +81,7 @@ export function RoulettePage() {
 
         <h1 style={{ marginTop: 8, marginBottom: 4 }}>Coinflip Roulette</h1>
         <p style={{ color: "hsl(var(--text-muted))", marginTop: 0 }}>
-          Đoán Ngôi Làng (2x), Steve (2x) hoặc Pillager (14x) cùng huy chương 3D Blender.
+          Đoán Ngôi Làng (2x · 25%), Steve (2x · 25%) hoặc Pillager (14x · 2%) — chế độ tỷ lệ thấp.
         </p>
 
         <div

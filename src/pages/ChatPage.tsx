@@ -45,6 +45,8 @@ interface ChatMessage {
   encrypted: boolean;
   encAlg: string;
   createdAt: number;
+  status?: "sending" | "sent" | "failed";
+  clientTempId?: string;
 }
 
 interface ChatEmote {
@@ -82,19 +84,224 @@ function mcHead(username: string, size = 64) {
   return `https://mc-heads.net/avatar/${encodeURIComponent(username || "Steve")}/${size}`;
 }
 
+const VI_TIME_FORMATTER = new Intl.DateTimeFormat("vi-VN", {
+  hour: "2-digit",
+  minute: "2-digit",
+  day: "2-digit",
+  month: "2-digit",
+});
+
 function formatTimeVi(ts: number) {
   if (!ts) return "";
   try {
-    return new Intl.DateTimeFormat("vi-VN", {
-      hour: "2-digit",
-      minute: "2-digit",
-      day: "2-digit",
-      month: "2-digit",
-    }).format(new Date(ts));
+    return VI_TIME_FORMATTER.format(new Date(ts));
   } catch {
     return "";
   }
 }
+
+function nextClientTempId() {
+  return `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function reconcileIncomingMessage(prev: ChatMessage[], incoming: ChatMessage): ChatMessage[] {
+  if (prev.some((x) => x.id === incoming.id)) return prev;
+  if (incoming.clientTempId) {
+    const idx = prev.findIndex((x) => x.clientTempId === incoming.clientTempId);
+    if (idx !== -1) {
+      const next = prev.slice();
+      next[idx] = { ...incoming, status: "sent" };
+      return next;
+    }
+  }
+  return [...prev, { ...incoming, status: "sent" }];
+}
+
+function applyMessageToRooms(prevRooms: ChatRoom[], msg: ChatMessage): ChatRoom[] {
+  const previewRaw =
+    msg.text ||
+    (msg.mediaType === "video"
+      ? "🎬 Đã gửi một video"
+      : msg.mediaType === "image"
+        ? "🖼️ Đã gửi một hình ảnh"
+        : "");
+  const preview = previewRaw.slice(0, 90);
+  return prevRooms.map((r) =>
+    r.id === msg.roomId
+      ? {
+          ...r,
+          updatedAt: msg.createdAt,
+          lastMessage: {
+            id: msg.id,
+            sender: msg.sender,
+            preview,
+            mediaType: msg.mediaType,
+            createdAt: msg.createdAt,
+          },
+        }
+      : r,
+  );
+}
+
+function renderMessageTextWithEmotes(
+  msg: ChatMessage,
+  emoteByCode: Map<string, ChatEmote>,
+): React.ReactNode {
+  if (!msg.text) return null;
+  const parts = msg.text.split(EMOTE_TOKEN_RE);
+
+  const matchedOnly: ChatEmote[] = [];
+  let hasOtherText = false;
+  for (const part of parts) {
+    if (!part) continue;
+    if (part.startsWith(":") && part.endsWith(":") && part.length >= 4) {
+      const em = emoteByCode.get(part.slice(1, -1).toLowerCase());
+      if (em) {
+        matchedOnly.push(em);
+        continue;
+      }
+    }
+    if (part.trim().length > 0) {
+      hasOtherText = true;
+      break;
+    }
+  }
+
+  if (!hasOtherText && !msg.mediaUrl && matchedOnly.length >= 1 && matchedOnly.length <= 5) {
+    return (
+      <div className="chat-emote-jumbo-row">
+        {matchedOnly.map((em, idx) => (
+          <img
+            key={`${em.id}_${idx}`}
+            className="chat-emote-jumbo"
+            src={em.imageUrl}
+            alt={`:${em.code}:`}
+            title={`:${em.code}: — ${em.label}`}
+            loading="lazy"
+            decoding="async"
+          />
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <p className="chat-msg-text">
+      {parts.map((part, idx) => {
+        if (part.startsWith(":") && part.endsWith(":") && part.length >= 4) {
+          const em = emoteByCode.get(part.slice(1, -1).toLowerCase());
+          if (em) {
+            return (
+              <img
+                key={`${em.id}_${idx}`}
+                className="chat-emote-inline"
+                src={em.imageUrl}
+                alt={`:${em.code}:`}
+                title={`:${em.code}: — ${em.label}`}
+                loading="lazy"
+                decoding="async"
+              />
+            );
+          }
+        }
+        return <React.Fragment key={idx}>{part}</React.Fragment>;
+      })}
+    </p>
+  );
+}
+
+interface ChatMessageBubbleProps {
+  msg: ChatMessage;
+  isMine: boolean;
+  canDelete: boolean;
+  emoteByCode: Map<string, ChatEmote>;
+  onOpenLightbox: (url: string) => void;
+  onDelete: (msgId: number) => void;
+}
+
+const ChatMessageBubble = React.memo(function ChatMessageBubble({
+  msg,
+  isMine,
+  canDelete,
+  emoteByCode,
+  onOpenLightbox,
+  onDelete,
+}: ChatMessageBubbleProps) {
+  const avatarSrc = msg.senderAvatarUrl || mcHead(msg.sender, 64);
+  const statusClass =
+    msg.status === "sending" ? "is-sending" : msg.status === "failed" ? "is-failed" : "";
+
+  return (
+    <article className={`chat-msg ${isMine ? "is-mine" : ""} ${statusClass}`}>
+      <Link
+        to={`/profile/${encodeURIComponent(msg.sender)}`}
+        className="chat-msg-avatar"
+        title={`Xem hồ sơ @${msg.sender}`}
+      >
+        <img
+          src={avatarSrc}
+          alt={msg.senderDisplayName || msg.sender}
+          loading="lazy"
+          decoding="async"
+        />
+      </Link>
+
+      <div className="chat-msg-col">
+        <div className="chat-msg-head">
+          <Link to={`/profile/${encodeURIComponent(msg.sender)}`} className="chat-msg-author">
+            {msg.senderDisplayName || msg.sender}
+          </Link>
+          {msg.senderRole === "admin" && (
+            <span
+              style={{
+                padding: "1px 5px",
+                borderRadius: 5,
+                background: "#ef4444",
+                color: "#fff",
+                fontSize: "0.64rem",
+                fontWeight: 800,
+              }}
+            >
+              ADMIN
+            </span>
+          )}
+          <span>{formatTimeVi(msg.createdAt)}</span>
+          <span title={`Đã lưu mã hóa ${msg.encAlg}`}>🔒</span>
+          {msg.status === "sending" && <span className="chat-msg-status">Đang gửi…</span>}
+          {msg.status === "failed" && <span className="chat-msg-status is-error">Gửi lỗi</span>}
+        </div>
+
+        <div className="chat-msg-bubble">
+          {msg.mediaUrl && msg.mediaType === "image" && (
+            <div className="chat-msg-media">
+              <img
+                src={msg.mediaUrl}
+                alt={msg.text || "Ảnh đính kèm"}
+                loading="lazy"
+                decoding="async"
+                onClick={() => onOpenLightbox(msg.mediaUrl)}
+              />
+            </div>
+          )}
+          {msg.mediaUrl && msg.mediaType === "video" && (
+            <div className="chat-msg-media">
+              <video src={msg.mediaUrl} controls playsInline preload="metadata" />
+            </div>
+          )}
+          {renderMessageTextWithEmotes(msg, emoteByCode)}
+        </div>
+
+        {canDelete && msg.id > 0 && (
+          <div className="chat-msg-actions">
+            <button type="button" className="chat-msg-del" onClick={() => onDelete(msg.id)}>
+              🗑 Xóa
+            </button>
+          </div>
+        )}
+      </div>
+    </article>
+  );
+});
 
 export function ChatPage() {
   const { user } = useApp();
@@ -142,6 +349,10 @@ export function ChatPage() {
 
   const activeRoomIdRef = useRef(activeRoomId);
   activeRoomIdRef.current = activeRoomId;
+  const roomsRef = useRef(rooms);
+  roomsRef.current = rooms;
+  const roomMessagesCacheRef = useRef<Map<string, ChatMessage[]>>(new Map());
+  const prevUsernameRef = useRef<string | undefined>(user?.username);
   const messagesScrollRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const emoteFileInputRef = useRef<HTMLInputElement>(null);
@@ -178,21 +389,67 @@ export function ChatPage() {
     }
   }, []);
 
+  const updateRoomMessages = useCallback(
+    (roomId: string, updater: (prev: ChatMessage[]) => ChatMessage[]) => {
+      const current = roomMessagesCacheRef.current.get(roomId) || [];
+      const next = updater(current);
+      roomMessagesCacheRef.current.set(roomId, next);
+      if (activeRoomIdRef.current === roomId) {
+        setMessages(next);
+      }
+      return next;
+    },
+    [],
+  );
+
   const fetchMessages = useCallback(
     async (roomId: string) => {
       if (!roomId) return;
-      setLoadingMessages(true);
+      const cached = roomMessagesCacheRef.current.get(roomId);
+      const lastRealId = cached
+        ? cached.reduce((max, m) => (m.id > max ? m.id : max), 0)
+        : 0;
+
+      if (cached && cached.length > 0) {
+        if (activeRoomIdRef.current === roomId) {
+          setMessages(cached);
+          scrollToBottom();
+        }
+      } else {
+        setLoadingMessages(true);
+      }
+
       try {
-        const res = await fetch(`/api/chat/rooms/${encodeURIComponent(roomId)}/messages`, {
-          credentials: "include",
-        });
+        const query =
+          lastRealId > 0
+            ? `afterId=${encodeURIComponent(String(lastRealId))}&limit=100`
+            : "limit=60";
+        const res = await fetch(
+          `/api/chat/rooms/${encodeURIComponent(roomId)}/messages?${query}`,
+          { credentials: "include" },
+        );
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           throw new Error(data?.error?.message || "Không tải được tin nhắn.");
         }
-        if (activeRoomIdRef.current === roomId) {
-          setMessages(Array.isArray(data.messages) ? data.messages : []);
-          scrollToBottom();
+        const incoming: ChatMessage[] = Array.isArray(data.messages) ? data.messages : [];
+        if (lastRealId > 0) {
+          if (incoming.length > 0) {
+            updateRoomMessages(roomId, (prev) => {
+              let next = prev;
+              for (const item of incoming) {
+                next = reconcileIncomingMessage(next, item);
+              }
+              return next;
+            });
+            if (activeRoomIdRef.current === roomId) scrollToBottom();
+          }
+        } else {
+          roomMessagesCacheRef.current.set(roomId, incoming);
+          if (activeRoomIdRef.current === roomId) {
+            setMessages(incoming);
+            scrollToBottom();
+          }
         }
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : "Không tải được tin nhắn.");
@@ -200,7 +457,7 @@ export function ChatPage() {
         setLoadingMessages(false);
       }
     },
-    [scrollToBottom],
+    [scrollToBottom, updateRoomMessages],
   );
 
   const loadDirectoryUsers = useCallback(async () => {
@@ -219,7 +476,7 @@ export function ChatPage() {
   const fetchEmotes = useCallback(async () => {
     try {
       const res = await fetch("/api/chat/emotes", { credentials: "include" });
-      if (!res.ok) return;
+      if (res.status === 304 || !res.ok) return;
       const data = await res.json();
       if (Array.isArray(data.emotes)) {
         setEmotes(data.emotes);
@@ -231,9 +488,8 @@ export function ChatPage() {
 
   useEffect(() => {
     fetchRooms();
-    loadDirectoryUsers();
     fetchEmotes();
-  }, [fetchRooms, loadDirectoryUsers, fetchEmotes, user?.username]);
+  }, [fetchRooms, fetchEmotes, user?.username]);
 
   // Handle ?dm=<username> or ?room=<roomId> from Profile or deep links
   useEffect(() => {
@@ -266,6 +522,11 @@ export function ChatPage() {
   }, [searchParams, setSearchParams, user]);
 
   useEffect(() => {
+    if (prevUsernameRef.current !== user?.username) {
+      prevUsernameRef.current = user?.username;
+      roomMessagesCacheRef.current.clear();
+      setMessages([]);
+    }
     fetchMessages(activeRoomId);
   }, [activeRoomId, fetchMessages, user?.username]);
 
@@ -285,11 +546,18 @@ export function ChatPage() {
         const data = JSON.parse((evt as MessageEvent).data || "{}");
         const msg = data.message as ChatMessage | undefined;
         if (!msg) return;
-        if (data.roomId === activeRoomIdRef.current) {
-          setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
-          scrollToBottom();
+        const targetRoomId = String(data.roomId || msg.roomId || "");
+        if (targetRoomId && (targetRoomId === activeRoomIdRef.current || roomMessagesCacheRef.current.has(targetRoomId))) {
+          updateRoomMessages(targetRoomId, (prev) => reconcileIncomingMessage(prev, msg));
+          if (targetRoomId === activeRoomIdRef.current) {
+            scrollToBottom();
+          }
         }
-        fetchRooms();
+        if (roomsRef.current.some((r) => r.id === msg.roomId)) {
+          setRooms((prev) => applyMessageToRooms(prev, msg));
+        } else {
+          fetchRooms();
+        }
       } catch {
         /* ignore */
       }
@@ -297,10 +565,17 @@ export function ChatPage() {
     es.addEventListener("message_deleted", (evt) => {
       try {
         const data = JSON.parse((evt as MessageEvent).data || "{}");
-        if (data.roomId === activeRoomIdRef.current && data.id) {
-          setMessages((prev) => prev.filter((m) => m.id !== Number(data.id)));
+        const targetRoomId = String(data.roomId || "");
+        const deletedId = Number(data.id);
+        if (targetRoomId && deletedId) {
+          if (targetRoomId === activeRoomIdRef.current || roomMessagesCacheRef.current.has(targetRoomId)) {
+            updateRoomMessages(targetRoomId, (prev) => prev.filter((m) => m.id !== deletedId));
+          }
+          const matchedRoom = roomsRef.current.find((r) => r.id === targetRoomId);
+          if (matchedRoom?.lastMessage?.id === deletedId) {
+            fetchRooms();
+          }
         }
-        fetchRooms();
       } catch {
         /* ignore */
       }
@@ -308,8 +583,20 @@ export function ChatPage() {
     es.addEventListener("room_updated", () => {
       fetchRooms();
     });
-    es.addEventListener("emote_updated", () => {
-      fetchEmotes();
+    es.addEventListener("emote_updated", (evt) => {
+      try {
+        const data = JSON.parse((evt as MessageEvent).data || "{}");
+        if (data.action === "created" && data.emote) {
+          const em = data.emote as ChatEmote;
+          setEmotes((prev) => (prev.some((x) => x.id === em.id) ? prev : [em, ...prev]));
+        } else if (data.action === "deleted" && data.id) {
+          setEmotes((prev) => prev.filter((x) => x.id !== String(data.id)));
+        } else {
+          fetchEmotes();
+        }
+      } catch {
+        fetchEmotes();
+      }
     });
     es.onerror = () => {
       setSseOnline(false);
@@ -319,7 +606,7 @@ export function ChatPage() {
       es.close();
       setSseOnline(false);
     };
-  }, [user, fetchRooms, fetchEmotes, scrollToBottom]);
+  }, [user, fetchRooms, fetchEmotes, scrollToBottom, updateRoomMessages]);
 
   useEffect(() => {
     return () => {
@@ -387,25 +674,20 @@ export function ChatPage() {
 
   const handleSendMessage = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!user || !activeRoom || sending) return;
+    if (!user || !activeRoom) return;
+    const roomId = activeRoom.id;
     const trimmed = text.trim();
     if (!trimmed && !pendingFile) return;
 
-    setSending(true);
-    setErrorMsg("");
+    // Upload media attachments sequentially; text-only messages send optimistically at once.
+    if (pendingFile) {
+      if (sending) return;
+      setSending(true);
+      setErrorMsg("");
 
-    try {
-      let uploadedMedia: {
-        mediaType: "image" | "video";
-        mediaUrl: string;
-        fileName: string;
-        mimeType: string;
-        size: number;
-      } | null = null;
-
-      if (pendingFile) {
+      try {
         const upRes = await fetch(
-          `/api/chat/rooms/${encodeURIComponent(activeRoom.id)}/upload`,
+          `/api/chat/rooms/${encodeURIComponent(roomId)}/upload`,
           {
             method: "POST",
             credentials: "include",
@@ -420,28 +702,88 @@ export function ChatPage() {
         if (!upRes.ok) {
           throw new Error(upData?.error?.message || "Tải ảnh / video lên thất bại.");
         }
-        uploadedMedia = {
-          mediaType: upData.mediaType,
-          mediaUrl: upData.mediaUrl,
-          fileName: upData.fileName,
-          mimeType: upData.mimeType,
-          size: upData.size,
-        };
-      }
 
+        const clientTempId = nextClientTempId();
+        const msgRes = await fetch(
+          `/api/chat/rooms/${encodeURIComponent(roomId)}/messages`,
+          {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              text: trimmed,
+              mediaType: upData.mediaType,
+              mediaUrl: upData.mediaUrl,
+              fileName: upData.fileName,
+              mimeType: upData.mimeType,
+              mediaSize: upData.size,
+              clientTempId,
+            }),
+          },
+        );
+        const msgData = await msgRes.json().catch(() => ({}));
+        if (!msgRes.ok) {
+          throw new Error(msgData?.error?.message || "Gửi tin nhắn thất bại.");
+        }
+
+        if (msgData.message) {
+          const m = msgData.message as ChatMessage;
+          updateRoomMessages(roomId, (prev) => reconcileIncomingMessage(prev, m));
+          setRooms((prev) => applyMessageToRooms(prev, m));
+          if (activeRoomIdRef.current === roomId) scrollToBottom();
+        }
+        setText("");
+        clearPendingAttachment();
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Gửi tin nhắn thất bại.");
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
+    const clientTempId = nextClientTempId();
+    const now = Date.now();
+    const optimisticMsg: ChatMessage = {
+      id: -now - Math.floor(Math.random() * 1000),
+      roomId,
+      sender: user.username,
+      senderDisplayName: user.displayName || user.username,
+      senderAvatarUrl: user.avatarUrl || "",
+      senderRole: user.role === "admin" ? "admin" : "user",
+      text: trimmed,
+      mediaType: "",
+      mediaUrl: "",
+      mimeType: "",
+      mediaSize: 0,
+      encrypted: true,
+      encAlg: "aes-256-gcm",
+      createdAt: now,
+      status: "sending",
+      clientTempId,
+    };
+
+    setErrorMsg("");
+    setText("");
+    updateRoomMessages(roomId, (prev) => [...prev, optimisticMsg]);
+    setRooms((prev) => applyMessageToRooms(prev, optimisticMsg));
+    scrollToBottom();
+
+    try {
       const msgRes = await fetch(
-        `/api/chat/rooms/${encodeURIComponent(activeRoom.id)}/messages`,
+        `/api/chat/rooms/${encodeURIComponent(roomId)}/messages`,
         {
           method: "POST",
           credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             text: trimmed,
-            mediaType: uploadedMedia?.mediaType || "",
-            mediaUrl: uploadedMedia?.mediaUrl || "",
-            fileName: uploadedMedia?.fileName || "",
-            mimeType: uploadedMedia?.mimeType || "",
-            mediaSize: uploadedMedia?.size || 0,
+            mediaType: "",
+            mediaUrl: "",
+            fileName: "",
+            mimeType: "",
+            mediaSize: 0,
+            clientTempId,
           }),
         },
       );
@@ -449,41 +791,45 @@ export function ChatPage() {
       if (!msgRes.ok) {
         throw new Error(msgData?.error?.message || "Gửi tin nhắn thất bại.");
       }
-
       if (msgData.message) {
         const m = msgData.message as ChatMessage;
-        setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
-        scrollToBottom();
+        updateRoomMessages(roomId, (prev) => reconcileIncomingMessage(prev, m));
+        setRooms((prev) => applyMessageToRooms(prev, m));
       }
-      setText("");
-      clearPendingAttachment();
-      fetchRooms();
     } catch (err) {
+      updateRoomMessages(roomId, (prev) =>
+        prev.map((m) => (m.clientTempId === clientTempId ? { ...m, status: "failed" } : m)),
+      );
       setErrorMsg(err instanceof Error ? err.message : "Gửi tin nhắn thất bại.");
-    } finally {
-      setSending(false);
     }
   };
 
-  const handleDeleteMessage = async (msgId: number) => {
-    if (!user || !activeRoom) return;
-    if (!window.confirm("Bạn muốn xóa tin nhắn này khỏi cuộc trò chuyện?")) return;
-    try {
-      const res = await fetch(
-        `/api/chat/rooms/${encodeURIComponent(activeRoom.id)}/messages/${msgId}`,
-        { method: "DELETE", credentials: "include" },
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setErrorMsg(data?.error?.message || "Không xóa được tin nhắn.");
-        return;
+  const handleDeleteMessage = useCallback(
+    async (msgId: number) => {
+      const roomId = activeRoomIdRef.current;
+      if (!user || !roomId) return;
+      if (!window.confirm("Bạn muốn xóa tin nhắn này khỏi cuộc trò chuyện?")) return;
+      try {
+        const res = await fetch(
+          `/api/chat/rooms/${encodeURIComponent(roomId)}/messages/${msgId}`,
+          { method: "DELETE", credentials: "include" },
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setErrorMsg(data?.error?.message || "Không xóa được tin nhắn.");
+          return;
+        }
+        updateRoomMessages(roomId, (prev) => prev.filter((m) => m.id !== msgId));
+        const matched = roomsRef.current.find((r) => r.id === roomId);
+        if (matched?.lastMessage?.id === msgId) {
+          fetchRooms();
+        }
+      } catch {
+        /* ignore */
       }
-      setMessages((prev) => prev.filter((m) => m.id !== msgId));
-      fetchRooms();
-    } catch {
-      /* ignore */
-    }
-  };
+    },
+    [user, fetchRooms, updateRoomMessages],
+  );
 
   const openDmWithUser = async (targetUsername: string) => {
     const clean = targetUsername.trim();
@@ -667,29 +1013,55 @@ export function ChatPage() {
   };
 
   const handleSendEmoteInstant = async (emote: ChatEmote) => {
-    if (!user || !activeRoom || sending) return;
-    setSending(true);
+    if (!user || !activeRoom) return;
+    const roomId = activeRoom.id;
+    const clientTempId = nextClientTempId();
+    const now = Date.now();
+    const tokenText = `:${emote.code}:`;
+    const optimisticMsg: ChatMessage = {
+      id: -now - Math.floor(Math.random() * 1000),
+      roomId,
+      sender: user.username,
+      senderDisplayName: user.displayName || user.username,
+      senderAvatarUrl: user.avatarUrl || "",
+      senderRole: user.role === "admin" ? "admin" : "user",
+      text: tokenText,
+      mediaType: "",
+      mediaUrl: "",
+      mimeType: "",
+      mediaSize: 0,
+      encrypted: true,
+      encAlg: "aes-256-gcm",
+      createdAt: now,
+      status: "sending",
+      clientTempId,
+    };
+
     setErrorMsg("");
+    setEmotePickerOpen(false);
+    updateRoomMessages(roomId, (prev) => [...prev, optimisticMsg]);
+    setRooms((prev) => applyMessageToRooms(prev, optimisticMsg));
+    scrollToBottom();
+
     try {
-      const res = await fetch(`/api/chat/rooms/${encodeURIComponent(activeRoom.id)}/messages`, {
+      const res = await fetch(`/api/chat/rooms/${encodeURIComponent(roomId)}/messages`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: `:${emote.code}:` }),
+        body: JSON.stringify({ text: tokenText, clientTempId }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error?.message || "Gửi emote thất bại.");
       if (data.message) {
         const m = data.message as ChatMessage;
-        setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
-        scrollToBottom();
+        updateRoomMessages(roomId, (prev) => reconcileIncomingMessage(prev, m));
+        setRooms((prev) => applyMessageToRooms(prev, m));
       }
-      setEmotePickerOpen(false);
-      fetchRooms();
     } catch (err) {
+      updateRoomMessages(roomId, (prev) =>
+        prev.map((m) => (m.clientTempId === clientTempId ? { ...m, status: "failed" } : m)),
+      );
       setErrorMsg(err instanceof Error ? err.message : "Gửi emote thất bại.");
-    } finally {
-      setSending(false);
     }
   };
 
@@ -796,65 +1168,6 @@ export function ChatPage() {
     }
   };
 
-  const renderMessageTextWithEmotes = (msg: ChatMessage) => {
-    if (!msg.text) return null;
-    const parts = msg.text.split(EMOTE_TOKEN_RE);
-
-    const matchedOnly: ChatEmote[] = [];
-    let hasOtherText = false;
-    for (const part of parts) {
-      if (!part) continue;
-      if (part.startsWith(":") && part.endsWith(":") && part.length >= 4) {
-        const em = emoteByCode.get(part.slice(1, -1).toLowerCase());
-        if (em) {
-          matchedOnly.push(em);
-          continue;
-        }
-      }
-      if (part.trim().length > 0) {
-        hasOtherText = true;
-        break;
-      }
-    }
-
-    if (!hasOtherText && !msg.mediaUrl && matchedOnly.length >= 1 && matchedOnly.length <= 5) {
-      return (
-        <div className="chat-emote-jumbo-row">
-          {matchedOnly.map((em, idx) => (
-            <img
-              key={`${em.id}_${idx}`}
-              className="chat-emote-jumbo"
-              src={em.imageUrl}
-              alt={`:${em.code}:`}
-              title={`:${em.code}: — ${em.label}`}
-            />
-          ))}
-        </div>
-      );
-    }
-
-    return (
-      <p className="chat-msg-text">
-        {parts.map((part, idx) => {
-          if (part.startsWith(":") && part.endsWith(":") && part.length >= 4) {
-            const em = emoteByCode.get(part.slice(1, -1).toLowerCase());
-            if (em) {
-              return (
-                <img
-                  key={`${em.id}_${idx}`}
-                  className="chat-emote-inline"
-                  src={em.imageUrl}
-                  alt={`:${em.code}:`}
-                  title={`:${em.code}: — ${em.label}`}
-                />
-              );
-            }
-          }
-          return <React.Fragment key={idx}>{part}</React.Fragment>;
-        })}
-      </p>
-    );
-  };
 
   const renderRoomItem = (room: ChatRoom) => {
     const isActive = room.id === (activeRoom?.id || activeRoomId);
@@ -939,6 +1252,7 @@ export function ChatPage() {
                   setUserSearch("");
                   setCustomTarget("");
                   setModalMode("dm");
+                  loadDirectoryUsers();
                 }}
               >
                 💬 Nhắn 1-1
@@ -953,6 +1267,7 @@ export function ChatPage() {
                   setPrivateRoomName("");
                   setSelectedMembers([]);
                   setModalMode("create_private");
+                  loadDirectoryUsers();
                 }}
               >
                 ➕ Phòng riêng
@@ -1109,6 +1424,7 @@ export function ChatPage() {
                     setUserSearch("");
                     setInviteTarget("");
                     setModalMode("invite");
+                    loadDirectoryUsers();
                   }}
                 >
                   + Mời thành viên
@@ -1136,76 +1452,17 @@ export function ChatPage() {
                 const isMine =
                   Boolean(user) && msg.sender.toLowerCase() === user?.username.toLowerCase();
                 const canDelete = Boolean(isMine || user?.role === "admin");
-                const avatarSrc = msg.senderAvatarUrl || mcHead(msg.sender, 64);
 
                 return (
-                  <article key={msg.id} className={`chat-msg ${isMine ? "is-mine" : ""}`}>
-                    <Link
-                      to={`/profile/${encodeURIComponent(msg.sender)}`}
-                      className="chat-msg-avatar"
-                      title={`Xem hồ sơ @${msg.sender}`}
-                    >
-                      <img src={avatarSrc} alt={msg.senderDisplayName || msg.sender} />
-                    </Link>
-
-                    <div className="chat-msg-col">
-                      <div className="chat-msg-head">
-                        <Link
-                          to={`/profile/${encodeURIComponent(msg.sender)}`}
-                          className="chat-msg-author"
-                        >
-                          {msg.senderDisplayName || msg.sender}
-                        </Link>
-                        {msg.senderRole === "admin" && (
-                          <span
-                            style={{
-                              padding: "1px 5px",
-                              borderRadius: 5,
-                              background: "#ef4444",
-                              color: "#fff",
-                              fontSize: "0.64rem",
-                              fontWeight: 800,
-                            }}
-                          >
-                            ADMIN
-                          </span>
-                        )}
-                        <span>{formatTimeVi(msg.createdAt)}</span>
-                        <span title={`Đã lưu mã hóa ${msg.encAlg}`}>🔒</span>
-                      </div>
-
-                      <div className="chat-msg-bubble">
-                        {msg.mediaUrl && msg.mediaType === "image" && (
-                          <div className="chat-msg-media">
-                            <img
-                              src={msg.mediaUrl}
-                              alt={msg.text || "Ảnh đính kèm"}
-                              loading="lazy"
-                              onClick={() => setLightboxImageUrl(msg.mediaUrl)}
-                            />
-                          </div>
-                        )}
-                        {msg.mediaUrl && msg.mediaType === "video" && (
-                          <div className="chat-msg-media">
-                            <video src={msg.mediaUrl} controls playsInline preload="metadata" />
-                          </div>
-                        )}
-                        {renderMessageTextWithEmotes(msg)}
-                      </div>
-
-                      {canDelete && (
-                        <div className="chat-msg-actions">
-                          <button
-                            type="button"
-                            className="chat-msg-del"
-                            onClick={() => handleDeleteMessage(msg.id)}
-                          >
-                            🗑 Xóa
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </article>
+                  <ChatMessageBubble
+                    key={msg.clientTempId || msg.id}
+                    msg={msg}
+                    isMine={isMine}
+                    canDelete={canDelete}
+                    emoteByCode={emoteByCode}
+                    onOpenLightbox={setLightboxImageUrl}
+                    onDelete={handleDeleteMessage}
+                  />
                 );
               })
             )}

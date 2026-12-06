@@ -2,34 +2,50 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import zlib from "node:zlib";
 import {
   ApiError,
   DB_PATH,
   addItemToCaseTx,
   addMusicTrack,
+  addTrackToMusicRoom,
+  addTrackToPlaylist,
   applyToBuildJob,
   assertChatRoomAccess,
   cancelBuildJob,
   claimBonusTx,
   completeBuildJobTx,
+  controlMusicRoomPlayback,
   createBuildJob,
+  createCaseTx,
   createChatEmote,
   createChatMessage,
   createMemoryEntry,
+  createMusicPlaylist,
+  createMusicRoom,
   createPrivateChatRoom,
   decideBuildApplication,
+  deleteCaseTx,
   deleteChatEmote,
   deleteChatMessage,
   deleteMemoryEntry,
+  deleteMusicPlaylist,
+  deleteMusicRoom,
   deleteMusicTrack,
   getAdminAuditLogs,
   getCases,
   getDrops,
+  getMusicRoomDetail,
   getOrCreateDmRoom,
   getPlayerState,
   getPublicProfile,
+  hasLocalPlayer,
+  isLocalPlayerAdmin,
+  inviteUserToMusicRoom,
   inviteUserToPrivateRoom,
+  joinMusicRoom,
   joinPrivateRoomByCode,
+  leaveMusicRoom,
   listAllPlayers,
   listBuildJobs,
   listChatEmotes,
@@ -38,12 +54,16 @@ import {
   listChatUsers,
   listCommunityProfiles,
   listMemories,
-  listMusicTracks,
+  listMusicPlaylistsForUser,
+  listMusicRoomsForUser,
+  listMusicTracksForUser,
   logAdminAction,
   openCaseTx,
   parseMusicLink,
   playBattleTx,
   removeItemFromCaseTx,
+  removeTrackFromMusicRoom,
+  removeTrackFromPlaylist,
   sellAllInventoryTx,
   sellInventoryTx,
   spinRouletteTx,
@@ -58,12 +78,17 @@ import {
 import {
   authenticateWithPikaMC,
   fetchLiveServerStats,
+  fetchNexoCatalog,
   fetchPlayerBalance,
   getAdminDirectorySummary,
   giveNexoItemInGame,
+  hasPendingEconomySync,
+  isBalanceFresh,
+  markBalanceSynced,
+  queueEconomyDelta,
   resolvePlayerRole,
   sendServerCommand,
-  syncEconomyDelta,
+  warmPikaCaches,
 } from "./pikamc.mjs";
 
 const PORT = Number(process.env.JV_API_PORT || 8787);
@@ -78,6 +103,7 @@ const EMOTE_UPLOAD_DIR = path.resolve(path.dirname(DB_PATH), "uploads", "emotes"
 const BLUEPRINT_UPLOAD_DIR = path.resolve(path.dirname(DB_PATH), "uploads", "blueprints");
 const AVATAR_UPLOAD_DIR = path.resolve(path.dirname(DB_PATH), "uploads", "avatars");
 const BANNER_UPLOAD_DIR = path.resolve(path.dirname(DB_PATH), "uploads", "banners");
+const DIST_DIR = path.resolve(path.dirname(DB_PATH), "..", "dist");
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB for photos & videos
 const MAX_CHAT_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB for chat photos & videos
 const MAX_EMOTE_BYTES = 5 * 1024 * 1024; // 5 MB for custom static/animated emotes
@@ -86,6 +112,21 @@ const MAX_AVATAR_BYTES = 10 * 1024 * 1024; // 10 MB for profile avatars
 const MAX_BANNER_BYTES = 20 * 1024 * 1024; // 20 MB for profile banners (supports animated GIFs)
 
 const sseClients = new Map();
+let cachedEmotesRef = null;
+let cachedEmotesEtag = "";
+
+function getChatEmotesHttpCache(emotes) {
+  if (cachedEmotesRef !== emotes) {
+    cachedEmotesRef = emotes;
+    const hash = crypto
+      .createHash("sha1")
+      .update(emotes.map((e) => `${e.id}:${e.createdAt}`).join("|"))
+      .digest("hex")
+      .slice(0, 16);
+    cachedEmotesEtag = `W/"emotes-${hash}"`;
+  }
+  return cachedEmotesEtag;
+}
 
 function broadcastChatEvent(eventName, payload, recipients = null) {
   const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
@@ -558,13 +599,25 @@ async function requireAdminSession(req) {
 }
 
 function sendJson(res, status, data, extraHeaders = {}) {
-  const body = JSON.stringify(data);
+  const raw = Buffer.from(JSON.stringify(data), "utf8");
+  if (res._acceptsGzip && raw.length >= 1024) {
+    const gz = zlib.gzipSync(raw, { level: 5 });
+    res.writeHead(status, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Encoding": "gzip",
+      Vary: "Accept-Encoding",
+      "Content-Length": gz.length,
+      ...extraHeaders,
+    });
+    res.end(gz);
+    return;
+  }
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
-    "Content-Length": Buffer.byteLength(body),
+    "Content-Length": raw.length,
     ...extraHeaders,
   });
-  res.end(body);
+  res.end(raw);
 }
 
 async function readJsonBody(req) {
@@ -584,12 +637,112 @@ async function readJsonBody(req) {
   }
 }
 
+async function resolveMusicMetadata(parsed) {
+  let oembedUrl = "";
+  if (parsed.provider === "youtube") {
+    oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(parsed.sourceUrl)}&format=json`;
+  } else if (parsed.provider === "soundcloud") {
+    oembedUrl = `https://soundcloud.com/oembed?format=json&url=${encodeURIComponent(parsed.sourceUrl)}`;
+  } else if (parsed.provider === "spotify") {
+    oembedUrl = `https://open.spotify.com/oembed?url=${encodeURIComponent(parsed.sourceUrl)}`;
+  }
+  if (!oembedUrl) {
+    return {
+      title: parsed.defaultTitle,
+      artist: "",
+      thumbnailUrl: parsed.thumbnailUrl || "",
+    };
+  }
+  try {
+    const res = await fetch(oembedUrl, { signal: AbortSignal.timeout(4000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const rawTitle = String(data?.title || "").trim();
+    const rawArtist = String(data?.author_name || "").replace(/\s*-\s*Topic$/i, "").trim();
+    const thumb = String(data?.thumbnail_url || parsed.thumbnailUrl || "").trim();
+    return {
+      title: rawTitle || parsed.defaultTitle,
+      artist: rawArtist,
+      thumbnailUrl: thumb,
+    };
+  } catch {
+    return {
+      title: parsed.defaultTitle,
+      artist: "",
+      thumbnailUrl: parsed.thumbnailUrl || "",
+    };
+  }
+}
+
+const musicRoomSseClients = new Map();
+
+function getActiveRoomListeners(roomId) {
+  const clients = musicRoomSseClients.get(roomId);
+  if (!clients || !clients.size) return [];
+  const unique = new Set();
+  for (const entry of clients) {
+    if (entry?.username) unique.add(entry.username);
+  }
+  return [...unique].sort((a, b) => a.localeCompare(b));
+}
+
+function attachRoomListeners(detail) {
+  if (!detail?.room?.id) return detail;
+  return {
+    ...detail,
+    activeListeners: getActiveRoomListeners(detail.room.id),
+    serverNow: Date.now(),
+  };
+}
+
+function broadcastMusicRoomState(roomId, detail) {
+  const clients = musicRoomSseClients.get(roomId);
+  if (!clients || !clients.size) return;
+  const payload = attachRoomListeners(detail);
+  const frame = `event: room_state\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const client of clients) {
+    try {
+      client.res.write(frame);
+    } catch {
+      /* ignore broken pipe */
+    }
+  }
+}
+
+function broadcastMusicRoomDeleted(roomId) {
+  const clients = musicRoomSseClients.get(roomId);
+  if (!clients || !clients.size) return;
+  const frame = `event: room_deleted\ndata: ${JSON.stringify({ roomId })}\n\n`;
+  for (const client of clients) {
+    try {
+      client.res.write(frame);
+    } catch {
+      /* ignore broken pipe */
+    }
+  }
+}
+
+const bgSyncInFlight = new Set();
+let cachedCasesRef = null;
+let cachedCasesEtag = "";
+
+function getCasesEtag(cases) {
+  if (cachedCasesRef !== cases || !cachedCasesEtag) {
+    cachedCasesRef = cases;
+    cachedCasesEtag = `W/"${crypto.createHash("sha1").update(JSON.stringify(cases)).digest("hex").slice(0, 16)}"`;
+  }
+  return cachedCasesEtag;
+}
+
 async function syncRemoteOrLocalState(username) {
   let local = null;
   try {
     local = getPlayerState(username);
   } catch {
     local = null;
+  }
+  if (local && hasPendingEconomySync(username)) {
+    return local;
   }
   const fallbackRole = local
     ? { role: local.user.role, isOp: local.user.isOp, groups: local.user.groups }
@@ -601,6 +754,7 @@ async function syncRemoteOrLocalState(username) {
     })),
     resolvePlayerRole(username).catch(() => fallbackRole),
   ]);
+  markBalanceSynced(eco.found ? eco.name || username : username);
   return syncPlayerFromRemote(
     eco.found ? eco.name || username : username,
     eco.found ? eco.balance : local?.user.balance ?? 0,
@@ -608,7 +762,150 @@ async function syncRemoteOrLocalState(username) {
   );
 }
 
+async function ensurePlayerSyncedFast(username) {
+  if (!hasLocalPlayer(username)) {
+    return syncRemoteOrLocalState(username);
+  }
+  const key = String(username || "").trim().toLowerCase();
+  if (!isBalanceFresh(username) && !hasPendingEconomySync(username) && !bgSyncInFlight.has(key)) {
+    bgSyncInFlight.add(key);
+    void syncRemoteOrLocalState(username)
+      .catch(() => {})
+      .finally(() => {
+        bgSyncInFlight.delete(key);
+      });
+  }
+  return null;
+}
+
+const STATIC_EXT_MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".avif": "image/avif",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".glb": "model/gltf-binary",
+  ".gltf": "model/gltf+json",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".txt": "text/plain; charset=utf-8",
+};
+const COMPRESSIBLE_STATIC_EXTS = new Set([
+  ".html",
+  ".js",
+  ".mjs",
+  ".css",
+  ".json",
+  ".svg",
+  ".glb",
+  ".gltf",
+  ".txt",
+]);
+const staticGzipCache = new Map();
+
+function serveFrontendDist(req, res, pathname) {
+  const indexHtml = path.join(DIST_DIR, "index.html");
+  if (!fs.existsSync(indexHtml)) return false;
+
+  let decodedPath = "/";
+  try {
+    decodedPath = decodeURIComponent(pathname || "/");
+  } catch {
+    return false;
+  }
+
+  const rel = decodedPath.replace(/^\/+/, "");
+  const resolved = rel ? path.resolve(DIST_DIR, rel) : indexHtml;
+  if (resolved !== DIST_DIR && !resolved.startsWith(DIST_DIR + path.sep)) {
+    return false;
+  }
+
+  let targetPath = resolved;
+  let exists = fs.existsSync(targetPath);
+  if (exists && fs.statSync(targetPath).isDirectory()) {
+    exists = false;
+  }
+
+  if (!exists || decodedPath === "/") {
+    if (decodedPath.startsWith("/assets/") || decodedPath.startsWith("/static/")) {
+      return false;
+    }
+    targetPath = indexHtml;
+  }
+
+  const stat = fs.statSync(targetPath);
+  const ext = path.extname(targetPath).toLowerCase();
+  if (ext === ".mp4" || ext === ".webm") {
+    serveStreamedMediaFile(req, res, path.dirname(targetPath), path.basename(targetPath));
+    return true;
+  }
+
+  const contentType = STATIC_EXT_MIME[ext] || "application/octet-stream";
+  const relFromDist = path.relative(DIST_DIR, targetPath).replace(/\\/g, "/");
+  let cacheControl = "public, max-age=3600";
+  if (relFromDist === "index.html") {
+    cacheControl = "no-cache";
+  } else if (relFromDist.startsWith("assets/")) {
+    cacheControl = "public, max-age=31536000, immutable";
+  } else if (relFromDist.startsWith("static/")) {
+    cacheControl = "public, max-age=86400";
+  }
+
+  const headers = {
+    "Content-Type": contentType,
+    "Cache-Control": cacheControl,
+    "X-Content-Type-Options": "nosniff",
+  };
+  if (ext === ".svg") {
+    headers["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'";
+  }
+
+  if (
+    res._acceptsGzip &&
+    COMPRESSIBLE_STATIC_EXTS.has(ext) &&
+    stat.size > 0 &&
+    stat.size <= 2 * 1024 * 1024
+  ) {
+    const cacheKey = `${targetPath}:${stat.mtimeMs}`;
+    let gz = staticGzipCache.get(cacheKey);
+    if (!gz) {
+      gz = zlib.gzipSync(fs.readFileSync(targetPath), { level: 5 });
+      staticGzipCache.set(cacheKey, gz);
+    }
+    res.writeHead(200, {
+      ...headers,
+      "Content-Encoding": "gzip",
+      Vary: "Accept-Encoding",
+      "Content-Length": gz.length,
+    });
+    res.end(req.method === "HEAD" ? undefined : gz);
+    return true;
+  }
+
+  res.writeHead(200, {
+    ...headers,
+    "Content-Length": stat.size,
+  });
+  if (req.method === "HEAD") {
+    res.end();
+    return true;
+  }
+  fs.createReadStream(targetPath).pipe(res);
+  return true;
+}
+
 const server = http.createServer(async (req, res) => {
+  res._acceptsGzip = /\bgzip\b/i.test(String(req.headers["accept-encoding"] || ""));
   try {
     const url = new URL(req.url || "/", `http://${HOST}:${PORT}`);
     const p = url.pathname;
@@ -625,11 +922,23 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && (p === "/api/stats" || p === "/api/online")) {
       const stats = await fetchLiveServerStats();
-      return sendJson(res, 200, { ...stats, online: stats.onlinePlayers });
+      return sendJson(
+        res,
+        200,
+        { ...stats, online: stats.onlinePlayers },
+        { "Cache-Control": "public, max-age=10" },
+      );
     }
 
     if (req.method === "GET" && p === "/api/cases") {
-      return sendJson(res, 200, { cases: getCases() });
+      const cases = getCases();
+      const etag = getCasesEtag(cases);
+      const cacheControl = "public, max-age=15, stale-while-revalidate=60";
+      if (req.headers["if-none-match"] === etag) {
+        res.writeHead(304, { ETag: etag, "Cache-Control": cacheControl });
+        return res.end();
+      }
+      return sendJson(res, 200, { cases }, { ETag: etag, "Cache-Control": cacheControl });
     }
 
     if (req.method === "GET" && p === "/api/drops") {
@@ -743,7 +1052,15 @@ const server = http.createServer(async (req, res) => {
     /* ---------------- ENCRYPTED CHAT ENDPOINTS ---------------- */
 
     if (req.method === "GET" && p === "/api/chat/emotes") {
-      return sendJson(res, 200, { emotes: listChatEmotes() });
+      const emotes = listChatEmotes();
+      const etag = getChatEmotesHttpCache(emotes);
+      const cacheHeaders = { ETag: etag, "Cache-Control": "public, max-age=20" };
+      if (String(req.headers["if-none-match"] || "").trim() === etag) {
+        res.writeHead(304, cacheHeaders);
+        res.end();
+        return;
+      }
+      return sendJson(res, 200, { emotes }, cacheHeaders);
     }
 
     if (req.method === "GET" && p.startsWith("/api/chat/emotes/media/")) {
@@ -787,8 +1104,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "DELETE" && chatEmoteDeleteMatch) {
       const username = requireSessionUser(req);
       const id = decodeURIComponent(chatEmoteDeleteMatch[1]);
-      const roleInfo = await resolvePlayerRole(username).catch(() => ({ role: "user" }));
-      const removed = deleteChatEmote(id, username, roleInfo.role === "admin");
+      const removed = deleteChatEmote(id, username, isLocalPlayerAdmin(username));
       if (removed.fileName) {
         const targetFile = path.join(EMOTE_UPLOAD_DIR, path.basename(removed.fileName));
         fs.unlink(targetFile, () => {});
@@ -819,7 +1135,7 @@ const server = http.createServer(async (req, res) => {
         } catch {
           clearInterval(keepAlive);
         }
-      }, 25000);
+      }, 15000);
 
       req.on("close", () => {
         clearInterval(keepAlive);
@@ -885,7 +1201,8 @@ const server = http.createServer(async (req, res) => {
       const viewer = getSessionUsername(req);
       const limit = Number(url.searchParams.get("limit") || 60);
       const before = url.searchParams.get("before");
-      const messages = listChatMessages(roomId, viewer, { limit, beforeId: before });
+      const afterId = url.searchParams.get("afterId");
+      const messages = listChatMessages(roomId, viewer, { limit, beforeId: before, afterId });
       return sendJson(res, 200, { messages });
     }
 
@@ -893,6 +1210,8 @@ const server = http.createServer(async (req, res) => {
       const username = requireSessionUser(req);
       const roomId = decodeURIComponent(chatMessagesMatch[1]);
       const body = await readJsonBody(req);
+      const clientTempId =
+        typeof body.clientTempId === "string" ? body.clientTempId.trim().slice(0, 64) : "";
       const created = createChatMessage(roomId, username, {
         text: body.text,
         mediaType: body.mediaType,
@@ -901,12 +1220,13 @@ const server = http.createServer(async (req, res) => {
         mimeType: body.mimeType,
         mediaSize: body.mediaSize,
       });
+      const outMessage = clientTempId ? { ...created.message, clientTempId } : created.message;
       broadcastChatEvent(
         "message",
-        { roomId: created.message.roomId, message: created.message },
+        { roomId: created.message.roomId, message: outMessage },
         created.recipients,
       );
-      return sendJson(res, 201, { message: created.message });
+      return sendJson(res, 201, { message: outMessage });
     }
 
     const chatUploadMatch = /^\/api\/chat\/rooms\/([^/]+)\/upload$/.exec(p);
@@ -939,8 +1259,7 @@ const server = http.createServer(async (req, res) => {
       const username = requireSessionUser(req);
       const roomId = decodeURIComponent(chatDeleteMatch[1]);
       const msgId = Number(chatDeleteMatch[2]);
-      const roleInfo = await resolvePlayerRole(username).catch(() => ({ role: "user" }));
-      const removed = deleteChatMessage(roomId, msgId, username, roleInfo.role === "admin");
+      const removed = deleteChatMessage(roomId, msgId, username, isLocalPlayerAdmin(username));
       if (removed.fileName) {
         const targetFile = path.join(CHAT_UPLOAD_DIR, path.basename(removed.fileName));
         fs.unlink(targetFile, () => {});
@@ -995,6 +1314,10 @@ const server = http.createServer(async (req, res) => {
       if (!username) {
         return sendJson(res, 200, { authenticated: false, user: null, inventory: [] });
       }
+      if (hasLocalPlayer(username)) {
+        void ensurePlayerSyncedFast(username);
+        return sendJson(res, 200, { authenticated: true, ...getPlayerState(username) });
+      }
       const state = await syncRemoteOrLocalState(username);
       return sendJson(res, 200, { authenticated: true, ...state });
     }
@@ -1020,8 +1343,9 @@ const server = http.createServer(async (req, res) => {
       }
       const [eco, roleInfo] = await Promise.all([
         fetchPlayerBalance(auth.username),
-        resolvePlayerRole(auth.username, true),
+        resolvePlayerRole(auth.username, false),
       ]);
+      markBalanceSynced(auth.username);
       const state = syncPlayerFromRemote(auth.username, eco.balance, roleInfo);
       const token = signSession(state.user.username);
       return sendJson(res, 200, state, {
@@ -1041,15 +1365,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && p === "/api/gacha/open") {
       const body = await readJsonBody(req);
       const username = requireSessionUser(req, body.username);
-      const [eco, roleInfo] = await Promise.all([
-        fetchPlayerBalance(username),
-        resolvePlayerRole(username),
-      ]);
-      if (eco.found) syncPlayerFromRemote(eco.name || username, eco.balance, roleInfo);
+      await ensurePlayerSyncedFast(username);
       const result = openCaseTx(username, body.caseId);
       const chest = getCases().find((c) => c.id === body.caseId);
       if (chest) {
-        await syncEconomyDelta(username, -chest.price).catch(() => {});
+        queueEconomyDelta(username, -chest.price);
       }
       return sendJson(res, 200, result);
     }
@@ -1061,7 +1381,7 @@ const server = http.createServer(async (req, res) => {
       const target = before.inventory.find((i) => i.uid === body.uid);
       const result = sellInventoryTx(username, body.uid);
       if (target) {
-        await syncEconomyDelta(username, target.value).catch(() => {});
+        queueEconomyDelta(username, target.value);
       }
       return sendJson(res, 200, result);
     }
@@ -1071,7 +1391,7 @@ const server = http.createServer(async (req, res) => {
       const username = requireSessionUser(req, body.username);
       const result = sellAllInventoryTx(username);
       if (result.totalSold > 0) {
-        await syncEconomyDelta(username, result.totalSold).catch(() => {});
+        queueEconomyDelta(username, result.totalSold);
       }
       return sendJson(res, 200, result);
     }
@@ -1090,15 +1410,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && p === "/api/roulette/spin") {
       const body = await readJsonBody(req);
       const username = requireSessionUser(req, body.username);
-      const [eco, roleInfo] = await Promise.all([
-        fetchPlayerBalance(username),
-        resolvePlayerRole(username),
-      ]);
-      if (eco.found) syncPlayerFromRemote(eco.name || username, eco.balance, roleInfo);
+      await ensurePlayerSyncedFast(username);
       const result = spinRouletteTx(username, body.side, body.bet);
       const delta = (result.payout || 0) - Math.floor(Number(body.bet) || 0);
       if (delta !== 0) {
-        await syncEconomyDelta(username, delta).catch(() => {});
+        queueEconomyDelta(username, delta);
       }
       return sendJson(res, 200, result);
     }
@@ -1106,15 +1422,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && p === "/api/battles/play") {
       const body = await readJsonBody(req);
       const username = requireSessionUser(req, body.username);
-      const [eco, roleInfo] = await Promise.all([
-        fetchPlayerBalance(username),
-        resolvePlayerRole(username),
-      ]);
-      if (eco.found) syncPlayerFromRemote(eco.name || username, eco.balance, roleInfo);
+      await ensurePlayerSyncedFast(username);
       const result = playBattleTx(username, body.caseId, body.botName);
       const chest = getCases().find((c) => c.id === body.caseId);
       if (chest) {
-        await syncEconomyDelta(username, -chest.price).catch(() => {});
+        queueEconomyDelta(username, -chest.price);
       }
       return sendJson(res, 200, result);
     }
@@ -1129,39 +1441,300 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const username = requireSessionUser(req, body.username);
       const result = claimBonusTx(username);
-      await syncEconomyDelta(username, result.reward).catch(() => {});
+      queueEconomyDelta(username, result.reward);
       return sendJson(res, 200, result);
     }
 
-    /* ---------------- UTILITIES: MUSIC & BUILDERS ---------------- */
+    /* ---------------- UTILITIES: PRIVATE MUSIC & BUILDERS ---------------- */
 
     if (req.method === "GET" && p === "/api/music") {
-      return sendJson(res, 200, { tracks: listMusicTracks() });
+      const username = getSessionUsername(req);
+      if (!username) {
+        return sendJson(res, 200, { authenticated: false, tracks: [], playlists: [] });
+      }
+      return sendJson(res, 200, {
+        authenticated: true,
+        tracks: listMusicTracksForUser(username),
+        playlists: listMusicPlaylistsForUser(username),
+      });
     }
 
     if (req.method === "POST" && p === "/api/music/preview") {
       const body = await readJsonBody(req);
-      return sendJson(res, 200, { parsed: parseMusicLink(body.url) });
+      const parsed = parseMusicLink(body.url);
+      const meta = await resolveMusicMetadata(parsed);
+      return sendJson(res, 200, {
+        parsed: {
+          ...parsed,
+          defaultTitle: meta.title || parsed.defaultTitle,
+          artist: meta.artist || "",
+          thumbnailUrl: meta.thumbnailUrl || parsed.thumbnailUrl || "",
+        },
+      });
+    }
+
+    if (req.method === "GET" && p === "/api/music/rooms") {
+      const username = requireSessionUser(req);
+      const rooms = listMusicRoomsForUser(username).map((r) => ({
+        ...r,
+        activeListeners: getActiveRoomListeners(r.id).length,
+      }));
+      return sendJson(res, 200, { rooms });
+    }
+
+    if (req.method === "POST" && p === "/api/music/rooms") {
+      const username = requireSessionUser(req);
+      const body = await readJsonBody(req);
+      const detail = createMusicRoom(username, {
+        name: body.name,
+        isPublic: body.isPublic !== false,
+      });
+      return sendJson(res, 201, attachRoomListeners(detail));
+    }
+
+    if (req.method === "POST" && p === "/api/music/rooms/join") {
+      const username = requireSessionUser(req);
+      const body = await readJsonBody(req);
+      const detail = joinMusicRoom(username, {
+        roomId: body.roomId,
+        inviteCode: body.inviteCode,
+      });
+      broadcastMusicRoomState(detail.room.id, detail);
+      return sendJson(res, 200, attachRoomListeners(detail));
+    }
+
+    const musicRoomStreamMatch = /^\/api\/music\/rooms\/([^/]+)\/stream$/.exec(p);
+    if (req.method === "GET" && musicRoomStreamMatch) {
+      const username = requireSessionUser(req);
+      const roomId = decodeURIComponent(musicRoomStreamMatch[1]);
+      const detail = getMusicRoomDetail(roomId, username);
+
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+      });
+
+      if (!musicRoomSseClients.has(roomId)) musicRoomSseClients.set(roomId, new Set());
+      const clients = musicRoomSseClients.get(roomId);
+      const entry = { res, username };
+      clients.add(entry);
+
+      res.write(`event: room_state\ndata: ${JSON.stringify(attachRoomListeners(detail))}\n\n`);
+      for (const other of clients) {
+        if (other !== entry) {
+          try {
+            other.res.write(
+              `event: room_state\ndata: ${JSON.stringify(attachRoomListeners(detail))}\n\n`,
+            );
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+
+      const keepAlive = setInterval(() => {
+        try {
+          res.write(": ping\n\n");
+        } catch {
+          clearInterval(keepAlive);
+        }
+      }, 15000);
+
+      req.on("close", () => {
+        clearInterval(keepAlive);
+        clients.delete(entry);
+        if (clients.size === 0) {
+          musicRoomSseClients.delete(roomId);
+        } else {
+          try {
+            const fresh = getMusicRoomDetail(roomId, username);
+            broadcastMusicRoomState(roomId, fresh);
+          } catch {
+            /* ignore if room deleted */
+          }
+        }
+      });
+      return;
+    }
+
+    const musicRoomInviteMatch = /^\/api\/music\/rooms\/([^/]+)\/invite$/.exec(p);
+    if (req.method === "POST" && musicRoomInviteMatch) {
+      const username = requireSessionUser(req);
+      const roomId = decodeURIComponent(musicRoomInviteMatch[1]);
+      const body = await readJsonBody(req);
+      const detail = inviteUserToMusicRoom(username, roomId, body.username);
+      broadcastMusicRoomState(roomId, detail);
+      return sendJson(res, 200, attachRoomListeners(detail));
+    }
+
+    const musicRoomLeaveMatch = /^\/api\/music\/rooms\/([^/]+)\/leave$/.exec(p);
+    if (req.method === "POST" && musicRoomLeaveMatch) {
+      const username = requireSessionUser(req);
+      const roomId = decodeURIComponent(musicRoomLeaveMatch[1]);
+      const out = leaveMusicRoom(username, roomId);
+      if (out.deleted) {
+        broadcastMusicRoomDeleted(roomId);
+      } else if (out.detail) {
+        broadcastMusicRoomState(roomId, out.detail);
+      }
+      return sendJson(res, 200, { ok: true, deleted: out.deleted, roomId });
+    }
+
+    const musicRoomQueueMatch = /^\/api\/music\/rooms\/([^/]+)\/queue$/.exec(p);
+    if (req.method === "POST" && musicRoomQueueMatch) {
+      const username = requireSessionUser(req);
+      const roomId = decodeURIComponent(musicRoomQueueMatch[1]);
+      const body = await readJsonBody(req);
+      const parsed = parseMusicLink(body.url);
+      let resolvedTitle = String(body.title || "").trim();
+      let resolvedArtist = String(body.artist || "").trim();
+      let resolvedThumb = String(body.thumbnailUrl || "").trim();
+      if (!resolvedTitle || !resolvedArtist || !resolvedThumb) {
+        const meta = await resolveMusicMetadata(parsed);
+        if (!resolvedTitle) resolvedTitle = meta.title;
+        if (!resolvedArtist) resolvedArtist = meta.artist;
+        if (!resolvedThumb) resolvedThumb = meta.thumbnailUrl;
+      }
+      const detail = addTrackToMusicRoom(username, roomId, {
+        url: body.url,
+        title: resolvedTitle,
+        artist: resolvedArtist,
+        thumbnailUrl: resolvedThumb,
+      });
+      broadcastMusicRoomState(roomId, detail);
+      return sendJson(res, 201, attachRoomListeners(detail));
+    }
+
+    const musicRoomQueueDelMatch = /^\/api\/music\/rooms\/([^/]+)\/queue\/([^/]+)$/.exec(p);
+    if (req.method === "DELETE" && musicRoomQueueDelMatch) {
+      const username = requireSessionUser(req);
+      const roomId = decodeURIComponent(musicRoomQueueDelMatch[1]);
+      const trackId = decodeURIComponent(musicRoomQueueDelMatch[2]);
+      const detail = removeTrackFromMusicRoom(username, roomId, trackId);
+      broadcastMusicRoomState(roomId, detail);
+      return sendJson(res, 200, attachRoomListeners(detail));
+    }
+
+    const musicRoomControlMatch = /^\/api\/music\/rooms\/([^/]+)\/control$/.exec(p);
+    if (req.method === "POST" && musicRoomControlMatch) {
+      const username = requireSessionUser(req);
+      const roomId = decodeURIComponent(musicRoomControlMatch[1]);
+      const body = await readJsonBody(req);
+      const detail = controlMusicRoomPlayback(username, roomId, {
+        action: body.action,
+        trackId: body.trackId,
+        positionSec: body.positionSec,
+      });
+      broadcastMusicRoomState(roomId, detail);
+      return sendJson(res, 200, attachRoomListeners(detail));
+    }
+
+    const musicRoomItemMatch = /^\/api\/music\/rooms\/([^/]+)$/.exec(p);
+    if (req.method === "GET" && musicRoomItemMatch) {
+      const username = requireSessionUser(req);
+      const roomId = decodeURIComponent(musicRoomItemMatch[1]);
+      const detail = getMusicRoomDetail(roomId, username);
+      return sendJson(res, 200, attachRoomListeners(detail));
+    }
+
+    if (req.method === "DELETE" && musicRoomItemMatch) {
+      const username = requireSessionUser(req);
+      const roomId = decodeURIComponent(musicRoomItemMatch[1]);
+      const out = deleteMusicRoom(username, roomId);
+      broadcastMusicRoomDeleted(roomId);
+      return sendJson(res, 200, { ok: true, roomId: out.roomId });
+    }
+
+    if (req.method === "GET" && p === "/api/music/playlists") {
+      const username = requireSessionUser(req);
+      return sendJson(res, 200, { playlists: listMusicPlaylistsForUser(username) });
+    }
+
+    if (req.method === "POST" && p === "/api/music/playlists") {
+      const username = requireSessionUser(req);
+      const body = await readJsonBody(req);
+      const playlist = createMusicPlaylist(username, body.name);
+      return sendJson(res, 201, {
+        playlist,
+        playlists: listMusicPlaylistsForUser(username),
+      });
+    }
+
+    const playlistTracksMatch = /^\/api\/music\/playlists\/([^/]+)\/tracks$/.exec(p);
+    if (req.method === "POST" && playlistTracksMatch) {
+      const username = requireSessionUser(req);
+      const playlistId = decodeURIComponent(playlistTracksMatch[1]);
+      const body = await readJsonBody(req);
+      addTrackToPlaylist(playlistId, body.trackId, username);
+      return sendJson(res, 200, {
+        playlists: listMusicPlaylistsForUser(username),
+        tracks: listMusicTracksForUser(username),
+      });
+    }
+
+    const playlistTrackRemoveMatch = /^\/api\/music\/playlists\/([^/]+)\/tracks\/([^/]+)$/.exec(p);
+    if (req.method === "DELETE" && playlistTrackRemoveMatch) {
+      const username = requireSessionUser(req);
+      const playlistId = decodeURIComponent(playlistTrackRemoveMatch[1]);
+      const trackId = decodeURIComponent(playlistTrackRemoveMatch[2]);
+      removeTrackFromPlaylist(playlistId, trackId, username);
+      return sendJson(res, 200, {
+        playlists: listMusicPlaylistsForUser(username),
+        tracks: listMusicTracksForUser(username),
+      });
+    }
+
+    const playlistDeleteMatch = /^\/api\/music\/playlists\/([^/]+)$/.exec(p);
+    if (req.method === "DELETE" && playlistDeleteMatch) {
+      const username = requireSessionUser(req);
+      const playlistId = decodeURIComponent(playlistDeleteMatch[1]);
+      deleteMusicPlaylist(playlistId, username);
+      return sendJson(res, 200, {
+        ok: true,
+        playlists: listMusicPlaylistsForUser(username),
+        tracks: listMusicTracksForUser(username),
+      });
     }
 
     if (req.method === "POST" && p === "/api/music") {
       const username = requireSessionUser(req);
       const body = await readJsonBody(req);
+      const parsed = parseMusicLink(body.url);
+      let resolvedTitle = String(body.title || "").trim();
+      let resolvedArtist = String(body.artist || "").trim();
+      let resolvedThumb = String(body.thumbnailUrl || "").trim();
+      if (!resolvedTitle || !resolvedArtist || !resolvedThumb) {
+        const meta = await resolveMusicMetadata(parsed);
+        if (!resolvedTitle) resolvedTitle = meta.title;
+        if (!resolvedArtist) resolvedArtist = meta.artist;
+        if (!resolvedThumb) resolvedThumb = meta.thumbnailUrl;
+      }
       const track = addMusicTrack(username, {
         url: body.url,
-        title: body.title,
+        title: resolvedTitle,
+        artist: resolvedArtist,
+        thumbnailUrl: resolvedThumb,
         note: body.note,
+        playlistId: body.playlistId,
       });
-      return sendJson(res, 201, { track });
+      return sendJson(res, 201, {
+        track,
+        playlists: listMusicPlaylistsForUser(username),
+      });
     }
 
     const musicDeleteMatch = /^\/api\/music\/([^/]+)$/.exec(p);
     if (req.method === "DELETE" && musicDeleteMatch) {
       const username = requireSessionUser(req);
       const id = decodeURIComponent(musicDeleteMatch[1]);
-      const roleInfo = await resolvePlayerRole(username).catch(() => ({ role: "user" }));
-      const removed = deleteMusicTrack(id, username, roleInfo.role === "admin");
-      return sendJson(res, 200, { ok: true, id: removed.id });
+      const removed = deleteMusicTrack(id, username);
+      return sendJson(res, 200, {
+        ok: true,
+        id: removed.id,
+        playlists: listMusicPlaylistsForUser(username),
+      });
     }
 
     if (req.method === "GET" && p === "/api/builders/jobs") {
@@ -1245,20 +1818,16 @@ const server = http.createServer(async (req, res) => {
       const jobId = decodeURIComponent(buildCompleteMatch[1]);
       const body = await readJsonBody(req);
 
-      const [eco, roleInfo] = await Promise.all([
-        fetchPlayerBalance(username),
-        resolvePlayerRole(username),
-      ]);
-      if (eco.found) syncPlayerFromRemote(eco.name || username, eco.balance, roleInfo);
+      await ensurePlayerSyncedFast(username);
 
       const result = completeBuildJobTx(jobId, username, {
         payouts: body.payouts,
         builders: body.builders,
       });
 
-      await syncEconomyDelta(username, -result.totalPayout).catch(() => {});
+      queueEconomyDelta(username, -result.totalPayout);
       for (const payout of result.payouts) {
-        await syncEconomyDelta(payout.username, payout.amount).catch(() => {});
+        queueEconomyDelta(payout.username, payout.amount);
       }
 
       return sendJson(res, 200, {
@@ -1293,6 +1862,43 @@ const server = http.createServer(async (req, res) => {
         cases: getCases(),
         auditLogs: getAdminAuditLogs(),
       });
+    }
+
+    if (req.method === "GET" && p === "/api/admin/nexo/items") {
+      await requireAdminSession(req);
+      const refresh = url.searchParams.get("refresh") === "1";
+      const catalog = await fetchNexoCatalog(refresh);
+      return sendJson(res, 200, catalog);
+    }
+
+    if (req.method === "POST" && p === "/api/admin/cases/create") {
+      const admin = await requireAdminSession(req);
+      const body = await readJsonBody(req);
+      const created = createCaseTx(body);
+      logAdminAction(
+        admin.username,
+        "CREATE_CASE",
+        created.createdId,
+        `${body.name} (${body.price} Coin, ${body.chestVariant || "royal"})`,
+      );
+      return sendJson(res, 201, {
+        createdId: created.createdId,
+        cases: created.cases,
+        auditLogs: getAdminAuditLogs(),
+      });
+    }
+
+    if (req.method === "POST" && p === "/api/admin/cases/delete") {
+      const admin = await requireAdminSession(req);
+      const body = await readJsonBody(req);
+      const cases = deleteCaseTx(body.caseId);
+      logAdminAction(
+        admin.username,
+        "DELETE_CASE",
+        String(body.caseId || ""),
+        "deleted",
+      );
+      return sendJson(res, 200, { cases, auditLogs: getAdminAuditLogs() });
     }
 
     if (req.method === "POST" && p === "/api/admin/cases/update") {
@@ -1346,6 +1952,10 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, auditLogs: getAdminAuditLogs() });
     }
 
+    if ((req.method === "GET" || req.method === "HEAD") && !p.startsWith("/api/")) {
+      if (serveFrontendDist(req, res, p)) return;
+    }
+
     return sendJson(res, 404, {
       error: { code: "NOT_FOUND", message: `Không tìm thấy endpoint ${p}` },
     });
@@ -1363,4 +1973,5 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`JellyVale PikaMC+SQLite RBAC API listening on http://${HOST}:${PORT}`);
+  warmPikaCaches();
 });

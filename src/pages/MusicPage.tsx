@@ -1,80 +1,132 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApp } from "../context/AppContext";
+import {
+  MusicProviderKind,
+  MusicRoomDetail,
+  MusicTrack,
+  useMusic,
+} from "../context/MusicContext";
 
-interface MusicTrack {
-  id: string;
-  addedBy: string;
-  title: string;
-  sourceUrl: string;
-  embedUrl: string;
-  provider: "youtube" | "spotify" | "soundcloud" | "apple" | "audio";
-  thumbnailUrl: string;
-  note: string;
-  createdAt: number;
-}
-
-const PROVIDER_META: Record<
-  MusicTrack["provider"],
-  { label: string; icon: string }
-> = {
-  youtube: { label: "YouTube", icon: "▶" },
+const PROVIDER_META: Record<MusicProviderKind, { label: string; icon: string }> = {
+  youtube: { label: "YouTube Audio", icon: "🎵" },
   spotify: { label: "Spotify", icon: "🎧" },
   soundcloud: { label: "SoundCloud", icon: "☁️" },
   apple: { label: "Apple Music", icon: "🍎" },
-  audio: { label: "Audio", icon: "🎵" },
+  audio: { label: "Audio", icon: "🔊" },
 };
+
+function formatClock(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return "0:00";
+  const s = Math.floor(sec);
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${rem < 10 ? "0" : ""}${rem}`;
+}
 
 export function MusicPage() {
   const { user } = useApp();
+  const {
+    tracks,
+    playlists,
+    loading,
+    rooms,
+    activeRoom,
+    queueLabel,
+    activeTrack,
+    isPlaying,
+    currentTime,
+    duration,
+    volume,
+    repeatMode,
+    shuffle,
+    refreshRooms,
+    setTracksState,
+    setPlaylistsState,
+    connectToRoom,
+    disconnectFromRoom,
+    setActiveRoomState,
+    sendRoomControl,
+    playTrack,
+    playPlaylist,
+    togglePlayPause,
+    playNext,
+    playPrev,
+    seekTo,
+    setVolume,
+    cycleRepeatMode,
+    toggleShuffle,
+  } = useMusic();
 
-  const [tracks, setTracks] = useState<MusicTrack[]>([]);
-  const [activeTrack, setActiveTrack] = useState<MusicTrack | null>(null);
-  const [filterProvider, setFilterProvider] = useState<"all" | MusicTrack["provider"]>("all");
-  const [search, setSearch] = useState("");
-  const [loading, setLoading] = useState(true);
+  // Paste link form (personal or push to active room)
+  const [urlInput, setUrlInput] = useState("");
+  const [titleInput, setTitleInput] = useState("");
+  const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [notice, setNotice] = useState("");
 
-  // Form state
-  const [urlInput, setUrlInput] = useState("");
-  const [titleInput, setTitleInput] = useState("");
-  const [noteInput, setNoteInput] = useState("");
-  const [busy, setBusy] = useState(false);
+  // Private playlist selection & creation
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState<string>("all");
+  const [showNewPlaylist, setShowNewPlaylist] = useState(false);
+  const [newPlaylistName, setNewPlaylistName] = useState("");
+  const [search, setSearch] = useState("");
 
-  const loadTracks = useCallback(async () => {
-    try {
-      const res = await fetch("/api/music", { credentials: "include" });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && Array.isArray(data.tracks)) {
-        setTracks(data.tracks);
-        setActiveTrack((prev) => prev || data.tracks[0] || null);
-      }
-    } catch {
-      /* ignore */
-    } finally {
-      setLoading(false);
+  // Shared listening room state
+  const [showCreateRoom, setShowCreateRoom] = useState(false);
+  const [newRoomName, setNewRoomName] = useState("");
+  const [newRoomPublic, setNewRoomPublic] = useState(true);
+  const [joinCodeInput, setJoinCodeInput] = useState("");
+  const [inviteUserInput, setInviteUserInput] = useState("");
+  const [roomTrackUrl, setRoomTrackUrl] = useState("");
+  const [roomBusy, setRoomBusy] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  const activePlaylistObj = useMemo(
+    () => playlists.find((p) => p.id === selectedPlaylistId) || null,
+    [playlists, selectedPlaylistId],
+  );
+
+  const visibleTracks = useMemo(() => {
+    let base = tracks;
+    if (selectedPlaylistId !== "all" && activePlaylistObj) {
+      const byId = new Map(tracks.map((t) => [t.id, t]));
+      base = activePlaylistObj.trackIds
+        .map((id) => byId.get(id))
+        .filter((t): t is MusicTrack => Boolean(t));
     }
-  }, []);
-
-  useEffect(() => {
-    loadTracks();
-  }, [loadTracks]);
-
-  const filteredTracks = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return tracks.filter((t) => {
-      if (filterProvider !== "all" && t.provider !== filterProvider) return false;
-      if (!q) return true;
-      return (
+    if (!q) return base;
+    return base.filter(
+      (t) =>
         t.title.toLowerCase().includes(q) ||
-        t.addedBy.toLowerCase().includes(q) ||
-        t.note.toLowerCase().includes(q)
-      );
-    });
-  }, [tracks, filterProvider, search]);
+        t.artist.toLowerCase().includes(q) ||
+        t.note.toLowerCase().includes(q),
+    );
+  }, [activePlaylistObj, search, selectedPlaylistId, tracks]);
 
-  const handlePreviewPlay = async (e?: React.FormEvent) => {
+  if (!user) {
+    return (
+      <main className="page utl-shell" id="main">
+        <section className="utl-hero mus-login-gate">
+          <p className="eyebrow">
+            <i /> Không gian nghe nhạc cá nhân & Phòng nghe chung
+          </p>
+          <h1>🎵 Nhạc Riêng Tư & Nghe Chung</h1>
+          <p style={{ color: "hsl(var(--text-muted))", maxWidth: "54ch", margin: 0 }}>
+            Nghe nhạc nền audio-only trong thư viện riêng của bạn, hoặc tạo phòng nghe nhạc chung để
+            1 hoặc nhiều bạn bè cùng đồng bộ danh sách phát theo thời gian thực.
+          </p>
+          <Link className="cf-btn-primary lp-btn-lg" to="/login?next=%2Fmusic" style={{ marginTop: 8 }}>
+            Đăng nhập để nghe nhạc & vào phòng
+          </Link>
+        </section>
+      </main>
+    );
+  }
+
+  const currentQueueLabel = activePlaylistObj ? activePlaylistObj.name : "Tất cả nhạc của tôi";
+
+  const handleInstantPlay = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!urlInput.trim() || busy) return;
     setBusy(true);
@@ -92,17 +144,24 @@ export function MusicPage() {
       const parsed = data.parsed;
       const tempTrack: MusicTrack = {
         id: `preview_${Date.now()}`,
-        addedBy: user?.username || "Khách",
-        title: titleInput.trim() || parsed.defaultTitle || "Đang phát ngay",
+        addedBy: user.username,
+        title: titleInput.trim() || parsed.defaultTitle || "Nhạc cá nhân",
+        artist: parsed.artist || "",
         sourceUrl: parsed.sourceUrl,
         embedUrl: parsed.embedUrl,
         provider: parsed.provider,
+        videoId: parsed.videoId || "",
         thumbnailUrl: parsed.thumbnailUrl || "",
-        note: noteInput.trim(),
+        note: "",
+        playlistIds: [],
         createdAt: Date.now(),
       };
-      setActiveTrack(tempTrack);
-      setNotice(`Đang phát từ ${PROVIDER_META[tempTrack.provider].label}: ${tempTrack.title}`);
+      playTrack(
+        tempTrack,
+        visibleTracks.length ? [tempTrack, ...visibleTracks] : [tempTrack],
+        "Phát nhanh",
+      );
+      setNotice(`Đang phát ngầm (${PROVIDER_META[tempTrack.provider].label}): ${tempTrack.title}`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Không phát được link nhạc.");
     } finally {
@@ -110,8 +169,8 @@ export function MusicPage() {
     }
   };
 
-  const handleSaveToPlaylist = async () => {
-    if (!user || !urlInput.trim() || busy) return;
+  const handleSaveTrack = async () => {
+    if (!urlInput.trim() || busy) return;
     setBusy(true);
     setErrorMsg("");
     setNotice("");
@@ -123,85 +182,325 @@ export function MusicPage() {
         body: JSON.stringify({
           url: urlInput.trim(),
           title: titleInput.trim(),
-          note: noteInput.trim(),
+          playlistId: selectedPlaylistId !== "all" ? selectedPlaylistId : "",
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data?.error?.message || "Không lưu được bài nhạc.");
+      if (!res.ok) throw new Error(data?.error?.message || "Không lưu được bài hát.");
       const created = data.track as MusicTrack;
-      setTracks((prev) => [created, ...prev]);
-      setActiveTrack(created);
+      const nextTracks = [created, ...tracks];
+      setTracksState(nextTracks);
+      if (Array.isArray(data.playlists)) setPlaylistsState(data.playlists);
+      if (!activeRoom) {
+        playTrack(
+          created,
+          selectedPlaylistId === "all" ? nextTracks : [created, ...visibleTracks],
+          currentQueueLabel,
+        );
+      }
       setUrlInput("");
       setTitleInput("");
-      setNoteInput("");
-      setNotice(`Đã thêm "${created.title}" vào Playlist cộng đồng!`);
+      setNotice(
+        selectedPlaylistId !== "all" && activePlaylistObj
+          ? `Đã lưu "${created.title}" vào Playlist "${activePlaylistObj.name}".`
+          : `Đã lưu "${created.title}" vào thư viện riêng của bạn.`,
+      );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Không lưu được bài nhạc.");
+      setErrorMsg(err instanceof Error ? err.message : "Không lưu được bài hát.");
     } finally {
       setBusy(false);
     }
   };
 
-  const handleDeleteTrack = async (track: MusicTrack, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (!user) return;
-    if (!window.confirm(`Xóa "${track.title}" khỏi Playlist?`)) return;
+  const handleCreatePlaylist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPlaylistName.trim()) return;
+    setErrorMsg("");
     try {
-      const res = await fetch(`/api/music/${encodeURIComponent(track.id)}`, {
+      const res = await fetch("/api/music/playlists", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: newPlaylistName.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error?.message || "Không tạo được playlist.");
+      if (Array.isArray(data.playlists)) setPlaylistsState(data.playlists);
+      if (data.playlist?.id) setSelectedPlaylistId(data.playlist.id);
+      setNewPlaylistName("");
+      setShowNewPlaylist(false);
+      setNotice(`Đã tạo Playlist riêng "${data.playlist?.name}".`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Lỗi tạo playlist.");
+    }
+  };
+
+  const handleDeletePlaylist = async (playlistId: string, name: string) => {
+    if (!window.confirm(`Xóa Playlist "${name}"? (Các bài hát vẫn giữ trong Tất cả nhạc)`)) return;
+    try {
+      const res = await fetch(`/api/music/playlists/${encodeURIComponent(playlistId)}`, {
         method: "DELETE",
         credentials: "include",
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setErrorMsg(data?.error?.message || "Không xóa được bài nhạc.");
-        return;
-      }
-      setTracks((prev) => prev.filter((x) => x.id !== track.id));
-      if (activeTrack?.id === track.id) {
-        const next = tracks.find((x) => x.id !== track.id) || null;
-        setActiveTrack(next);
+      if (!res.ok) throw new Error(data?.error?.message || "Không xóa được playlist.");
+      if (Array.isArray(data.playlists)) setPlaylistsState(data.playlists);
+      if (Array.isArray(data.tracks)) setTracksState(data.tracks);
+      if (selectedPlaylistId === playlistId) setSelectedPlaylistId("all");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Lỗi xóa playlist.");
+    }
+  };
+
+  const handleAssignTrackToPlaylist = async (trackId: string, playlistId: string) => {
+    if (!playlistId) return;
+    try {
+      const res = await fetch(`/api/music/playlists/${encodeURIComponent(playlistId)}/tracks`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ trackId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        if (Array.isArray(data.playlists)) setPlaylistsState(data.playlists);
+        if (Array.isArray(data.tracks)) setTracksState(data.tracks);
       }
     } catch {
       /* ignore */
     }
   };
 
-  const activeIdx = activeTrack
-    ? filteredTracks.findIndex((t) => t.id === activeTrack.id)
-    : -1;
-
-  const playOffset = (delta: number) => {
-    if (!filteredTracks.length) return;
-    const base = activeIdx >= 0 ? activeIdx : 0;
-    const nextIdx = (base + delta + filteredTracks.length) % filteredTracks.length;
-    setActiveTrack(filteredTracks[nextIdx]);
+  const handleRemoveFromPlaylist = async (playlistId: string, trackId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      const res = await fetch(
+        `/api/music/playlists/${encodeURIComponent(playlistId)}/tracks/${encodeURIComponent(trackId)}`,
+        { method: "DELETE", credentials: "include" },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        if (Array.isArray(data.playlists)) setPlaylistsState(data.playlists);
+        if (Array.isArray(data.tracks)) setTracksState(data.tracks);
+      }
+    } catch {
+      /* ignore */
+    }
   };
 
-  const playerBoxClass = activeTrack
-    ? activeTrack.provider === "youtube"
-      ? "mus-player-box is-video"
-      : activeTrack.provider === "spotify"
-        ? "mus-player-box is-spotify"
-        : activeTrack.provider === "soundcloud"
-          ? "mus-player-box is-soundcloud"
-          : activeTrack.provider === "apple"
-            ? "mus-player-box is-apple"
-            : "mus-player-box"
-    : "mus-player-box";
+  const handleDeleteTrack = async (track: MusicTrack, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!window.confirm(`Xóa "${track.title}" khỏi thư viện của bạn?`)) return;
+    try {
+      const res = await fetch(`/api/music/${encodeURIComponent(track.id)}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error?.message || "Không xóa được bài nhạc.");
+      setTracksState((prev) => prev.filter((t) => t.id !== track.id));
+      if (Array.isArray(data.playlists)) setPlaylistsState(data.playlists);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Lỗi xóa bài nhạc.");
+    }
+  };
+
+  /* ---------------- SHARED ROOM HANDLERS ---------------- */
+
+  const handleCreateRoom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newRoomName.trim() || roomBusy) return;
+    setRoomBusy(true);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await fetch("/api/music/rooms", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: newRoomName.trim(), isPublic: newRoomPublic }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error?.message || "Không tạo được phòng.");
+      const detail = data as MusicRoomDetail;
+      connectToRoom(detail.room.id, detail);
+      setNewRoomName("");
+      setShowCreateRoom(false);
+      void refreshRooms();
+      setNotice(`Đã tạo phòng "${detail.room.name}" (Mã mời: ${detail.room.inviteCode}).`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Lỗi tạo phòng nghe nhạc.");
+    } finally {
+      setRoomBusy(false);
+    }
+  };
+
+  const handleJoinRoom = async (opts: { roomId?: string; inviteCode?: string }) => {
+    if (roomBusy) return;
+    setRoomBusy(true);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await fetch("/api/music/rooms/join", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(opts),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error?.message || "Không vào được phòng.");
+      const detail = data as MusicRoomDetail;
+      connectToRoom(detail.room.id, detail);
+      setJoinCodeInput("");
+      void refreshRooms();
+      setNotice(`Đã tham gia phòng nghe chung "${detail.room.name}".`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Lỗi tham gia phòng.");
+    } finally {
+      setRoomBusy(false);
+    }
+  };
+
+  const handleInviteUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeRoom || !inviteUserInput.trim() || roomBusy) return;
+    setRoomBusy(true);
+    setErrorMsg("");
+    try {
+      const res = await fetch(
+        `/api/music/rooms/${encodeURIComponent(activeRoom.room.id)}/invite`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username: inviteUserInput.trim() }),
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error?.message || "Không mời được người chơi.");
+      setActiveRoomState(data as MusicRoomDetail);
+      setNotice(`Đã mời @${inviteUserInput.trim()} vào phòng.`);
+      setInviteUserInput("");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Lỗi mời người chơi.");
+    } finally {
+      setRoomBusy(false);
+    }
+  };
+
+  const handleLeaveRoom = async () => {
+    if (!activeRoom || roomBusy) return;
+    setRoomBusy(true);
+    const id = activeRoom.room.id;
+    try {
+      await fetch(`/api/music/rooms/${encodeURIComponent(id)}/leave`, {
+        method: "POST",
+        credentials: "include",
+      });
+    } catch {
+      /* ignore */
+    } finally {
+      disconnectFromRoom();
+      void refreshRooms();
+      setRoomBusy(false);
+      setNotice("Đã rời khỏi phòng nghe chung.");
+    }
+  };
+
+  const handleDeleteRoom = async () => {
+    if (!activeRoom || roomBusy) return;
+    if (!window.confirm(`Xóa phòng "${activeRoom.room.name}" cho tất cả mọi người?`)) return;
+    setRoomBusy(true);
+    const id = activeRoom.room.id;
+    try {
+      const res = await fetch(`/api/music/rooms/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d?.error?.message || "Không xóa được phòng.");
+      }
+      disconnectFromRoom();
+      void refreshRooms();
+      setNotice("Đã đóng phòng nghe chung.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Lỗi xóa phòng.");
+    } finally {
+      setRoomBusy(false);
+    }
+  };
+
+  const handlePushTrackToRoom = async (payload: {
+    url: string;
+    title?: string;
+    artist?: string;
+    thumbnailUrl?: string;
+  }) => {
+    if (!activeRoom || !payload.url.trim() || roomBusy) return;
+    setRoomBusy(true);
+    setErrorMsg("");
+    try {
+      const res = await fetch(
+        `/api/music/rooms/${encodeURIComponent(activeRoom.room.id)}/queue`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error?.message || "Không thêm được bài vào phòng.");
+      setActiveRoomState(data as MusicRoomDetail);
+      setRoomTrackUrl("");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Lỗi thêm bài vào phòng.");
+    } finally {
+      setRoomBusy(false);
+    }
+  };
+
+  const handleRemoveRoomTrack = async (trackId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!activeRoom || roomBusy) return;
+    try {
+      const res = await fetch(
+        `/api/music/rooms/${encodeURIComponent(activeRoom.room.id)}/queue/${encodeURIComponent(trackId)}`,
+        { method: "DELETE", credentials: "include" },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.room) {
+        setActiveRoomState(data as MusicRoomDetail);
+      }
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const copyInviteCode = (code: string) => {
+    navigator.clipboard?.writeText(code).catch(() => {});
+    setCopiedCode(true);
+    window.setTimeout(() => setCopiedCode(false), 1500);
+  };
+
+  const isHost = Boolean(
+    activeRoom && activeRoom.room.host.toLowerCase() === user.username.toLowerCase(),
+  );
 
   return (
     <main className="page utl-shell" id="main">
       <section className="utl-hero">
         <div className="utl-hero-head">
           <div>
-            <p className="eyebrow" style={{ marginBottom: 6 }}>
-              <i /> Tiện ích JellyVale · Đa nền tảng
+            <p className="eyebrow" style={{ marginBottom: 4 }}>
+              <i /> Không gian của @{user.username} · Audio Chạy Ngầm & Phòng Nghe Chung
             </p>
-            <h1>🎵 Trình Phát Nhạc Cộng Đồng</h1>
-            <p style={{ color: "hsl(var(--text-muted))", margin: "8px 0 0", maxWidth: "62ch" }}>
-              Dán trực tiếp đường dẫn <strong>YouTube, Spotify, SoundCloud, Apple Music</strong> hoặc
-              link file âm thanh (<code>.mp3</code>, <code>.ogg</code>, <code>.wav</code>) để nghe
-              ngay hoặc lưu vào Playlist chung của server.
+            <h1>🎵 Nghe Nhạc & Phòng Nghe Chung</h1>
+            <p style={{ color: "hsl(var(--text-muted))", margin: "6px 0 0", maxWidth: "66ch" }}>
+              Nhạc cá nhân của bạn luôn <strong>riêng tư</strong> và phát ngầm xuyên suốt khi dùng web.
+              Bạn cũng có thể tạo hoặc vào <strong>Phòng Nghe Nhạc Chung</strong> để 1 hoặc nhiều người
+              bạn cùng đồng bộ một danh sách phát theo thời gian thực.
             </p>
           </div>
           <Link className="cf-btn-ghost" to="/builders">
@@ -209,52 +508,35 @@ export function MusicPage() {
           </Link>
         </div>
 
-        <form className="mus-paste-form" onSubmit={handlePreviewPlay}>
+        <form className="mus-paste-form" onSubmit={handleInstantPlay}>
           <div className="mus-paste-row">
             <input
               className="pf-input"
               type="url"
               required
-              placeholder="Dán link YouTube, Spotify, SoundCloud, Apple Music hoặc .mp3 tại đây..."
+              placeholder="Dán link YouTube, SoundCloud, Spotify hoặc .mp3..."
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
             />
-            <button type="submit" className="cf-btn-primary" disabled={busy || !urlInput.trim()}>
-              ▶ Phát ngay
-            </button>
-            {user ? (
-              <button
-                type="button"
-                className="cf-btn-ghost"
-                disabled={busy || !urlInput.trim()}
-                onClick={handleSaveToPlaylist}
-              >
-                + Lưu vào Playlist
-              </button>
-            ) : (
-              <Link className="cf-btn-ghost" to="/login?next=%2Fmusic">
-                Đăng nhập để lưu Playlist
-              </Link>
-            )}
-          </div>
-
-          <div className="mus-meta-row">
             <input
               className="pf-input"
               type="text"
               maxLength={120}
-              placeholder="Tên bài hát (tùy chọn, dùng khi lưu Playlist)..."
+              placeholder="Tên bài (tự lấy nếu để trống)..."
               value={titleInput}
               onChange={(e) => setTitleInput(e.target.value)}
             />
-            <input
-              className="pf-input"
-              type="text"
-              maxLength={200}
-              placeholder="Ghi chú ngắn cho bài nhạc (tùy chọn)..."
-              value={noteInput}
-              onChange={(e) => setNoteInput(e.target.value)}
-            />
+            <button type="submit" className="cf-btn-primary" disabled={busy || !urlInput.trim()}>
+              ▶ Phát ngầm
+            </button>
+            <button
+              type="button"
+              className="cf-btn-ghost"
+              disabled={busy || !urlInput.trim()}
+              onClick={handleSaveTrack}
+            >
+              + Lưu vào {activePlaylistObj ? `"${activePlaylistObj.name}"` : "Thư viện"}
+            </button>
           </div>
         </form>
       </section>
@@ -271,180 +553,650 @@ export function MusicPage() {
       )}
 
       <section className="mus-grid">
-        {/* LEFT: NOW PLAYING */}
+        {/* LEFT COLUMN: AUDIO PLAYER + SHARED LISTENING ROOM */}
         <div className="mus-stage-card">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-              {activeTrack && (
-                <span className="mus-provider-pill" data-provider={activeTrack.provider}>
-                  {PROVIDER_META[activeTrack.provider].icon}{" "}
-                  {PROVIDER_META[activeTrack.provider].label}
-                </span>
-              )}
-              <h2 style={{ margin: 0, fontSize: "1.1rem", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {activeTrack ? activeTrack.title : "Chọn hoặc dán link để phát nhạc"}
-              </h2>
-            </div>
-
-            {filteredTracks.length > 1 && (
-              <div style={{ display: "flex", gap: 6 }}>
-                <button
-                  type="button"
-                  className="cf-btn-ghost"
-                  style={{ padding: "5px 10px", fontSize: "0.78rem" }}
-                  onClick={() => playOffset(-1)}
-                >
-                  ⏮ Trước
-                </button>
-                <button
-                  type="button"
-                  className="cf-btn-ghost"
-                  style={{ padding: "5px 10px", fontSize: "0.78rem" }}
-                  onClick={() => playOffset(1)}
-                >
-                  Tiếp ⏭
-                </button>
+          {activeTrack ? (
+            <>
+              <div className="mus-now-head">
+                {activeTrack.thumbnailUrl ? (
+                  <img className="mus-now-art" src={activeTrack.thumbnailUrl} alt="" />
+                ) : (
+                  <div className="mus-now-art mus-mini-thumb-fallback">🎵</div>
+                )}
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <span className="mus-provider-pill" data-provider={activeTrack.provider}>
+                      {PROVIDER_META[activeTrack.provider].icon}{" "}
+                      {PROVIDER_META[activeTrack.provider].label}
+                    </span>
+                    <span style={{ fontSize: "0.75rem", color: "hsl(var(--text-muted))" }}>
+                      {activeRoom ? `🎧 Đồng bộ phòng: ${activeRoom.room.name}` : `Playlist: ${queueLabel}`}
+                    </span>
+                  </div>
+                  <h2
+                    style={{
+                      margin: "6px 0 2px",
+                      fontSize: "1.15rem",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {activeTrack.title}
+                  </h2>
+                  <div style={{ fontSize: "0.84rem", color: "hsl(var(--text-muted))" }}>
+                    {activeTrack.artist || "Đang phát ngầm chế độ chỉ âm thanh"}
+                  </div>
+                </div>
               </div>
+
+              {(activeTrack.provider === "spotify" || activeTrack.provider === "apple") && (
+                <div className="mus-compact-embed">
+                  <iframe
+                    key={activeTrack.id + "::" + activeTrack.embedUrl}
+                    src={activeTrack.embedUrl}
+                    title={activeTrack.title}
+                    allow="autoplay; clipboard-write; encrypted-media"
+                  />
+                </div>
+              )}
+
+              {activeTrack.provider !== "spotify" && activeTrack.provider !== "apple" && (
+                <div className="mus-controls-bar">
+                  <div className="mus-seek-row">
+                    <span className="mus-clock">{formatClock(currentTime)}</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.max(1, Math.floor(duration || 1))}
+                      value={Math.min(Math.floor(duration || 1), Math.floor(currentTime))}
+                      onChange={(e) => seekTo(Number(e.target.value))}
+                      aria-label="Tua thời lượng"
+                      className="mus-range"
+                    />
+                    <span className="mus-clock">{formatClock(duration)}</span>
+                  </div>
+
+                  <div className="mus-btn-row">
+                    <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                      {!activeRoom && (
+                        <button
+                          type="button"
+                          className={`jv-chip ${shuffle ? "is-active" : ""}`}
+                          onClick={toggleShuffle}
+                          title="Phát ngẫu nhiên"
+                        >
+                          🔀 {shuffle ? "Bật" : "Tắt"}
+                        </button>
+                      )}
+                      <button type="button" className="mus-icon-btn" onClick={playPrev} title="Bài trước">
+                        ⏮
+                      </button>
+                      <button
+                        type="button"
+                        className="mus-icon-btn is-primary"
+                        onClick={togglePlayPause}
+                        title={isPlaying ? "Tạm dừng" : "Phát tiếp"}
+                      >
+                        {isPlaying ? "⏸" : "▶"}
+                      </button>
+                      <button
+                        type="button"
+                        className="mus-icon-btn"
+                        onClick={() => playNext(false)}
+                        title="Bài tiếp theo"
+                      >
+                        ⏭
+                      </button>
+                      {!activeRoom && (
+                        <button
+                          type="button"
+                          className="jv-chip"
+                          onClick={cycleRepeatMode}
+                          title="Chế độ lặp & tự chuyển bài"
+                        >
+                          {repeatMode === "all"
+                            ? "🔁 Lặp Playlist"
+                            : repeatMode === "one"
+                              ? "🔂 Lặp 1 bài"
+                              : "➡ Hết bài dừng"}
+                        </button>
+                      )}
+                    </div>
+
+                    <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.78rem" }}>
+                      🔊
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={volume}
+                        onChange={(e) => setVolume(Number(e.target.value))}
+                        aria-label="Âm lượng"
+                        style={{ width: 84 }}
+                      />
+                    </label>
+                  </div>
+                </div>
+              )}
+            </>
+          ) : (
+            <div style={{ padding: "20px 12px", textAlign: "center", color: "hsl(var(--text-muted))" }}>
+              Chưa phát bài nào — dán link ở trên, chọn nhạc cá nhân bên phải, hoặc vào{" "}
+              <strong>Phòng Nghe Nhạc Chung</strong> bên dưới.
+            </div>
+          )}
+
+          {/* SHARED LISTENING ROOM MODULE */}
+          <div className="mus-room-box">
+            {activeRoom ? (
+              <>
+                <div className="mus-room-head">
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <strong>🎧 {activeRoom.room.name}</strong>
+                      <span className="mus-synced-badge">
+                        {activeRoom.room.isPublic ? "Công khai" : "Riêng tư"}
+                      </span>
+                      <button
+                        type="button"
+                        className="mus-room-code"
+                        onClick={() => copyInviteCode(activeRoom.room.inviteCode)}
+                        title="Bấm để sao chép mã mời phòng"
+                      >
+                        Mã mời: {activeRoom.room.inviteCode} {copiedCode ? "✓" : "📋"}
+                      </button>
+                    </div>
+                    <div style={{ fontSize: "0.76rem", color: "hsl(var(--text-muted))", marginTop: 3 }}>
+                      Chủ phòng: <strong>@{activeRoom.room.host}</strong> · Thành viên:{" "}
+                      {activeRoom.members.length} · Đang nghe trực tiếp:{" "}
+                      {activeRoom.activeListeners.length}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      type="button"
+                      className="cf-btn-ghost"
+                      style={{ padding: "5px 10px", fontSize: "0.78rem" }}
+                      onClick={handleLeaveRoom}
+                      disabled={roomBusy}
+                    >
+                      Rời phòng
+                    </button>
+                    {isHost && (
+                      <button
+                        type="button"
+                        className="cf-btn-ghost"
+                        style={{ padding: "5px 10px", fontSize: "0.78rem", color: "#ef4444" }}
+                        onClick={handleDeleteRoom}
+                        disabled={roomBusy}
+                      >
+                        Xóa phòng
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Live listeners strip */}
+                <div className="mus-room-listeners">
+                  {activeRoom.members.map((m) => {
+                    const online = activeRoom.activeListeners.some(
+                      (u) => u.toLowerCase() === m.username.toLowerCase(),
+                    );
+                    return (
+                      <span
+                        key={m.username}
+                        className={`mus-listener-pill ${online ? "is-online" : ""}`}
+                      >
+                        {online ? "🟢" : "⚪"} @{m.username}
+                        {m.username.toLowerCase() === activeRoom.room.host.toLowerCase() ? " ★" : ""}
+                      </span>
+                    );
+                  })}
+                </div>
+
+                {/* Invite player & push track URL into room */}
+                <div style={{ display: "grid", gap: 8 }}>
+                  <form onSubmit={handleInviteUser} className="mus-inline-row">
+                    <input
+                      className="pf-input"
+                      type="text"
+                      placeholder="Mời người chơi vào phòng (nhập username)..."
+                      value={inviteUserInput}
+                      onChange={(e) => setInviteUserInput(e.target.value)}
+                    />
+                    <button type="submit" className="cf-btn-ghost" disabled={roomBusy || !inviteUserInput.trim()}>
+                      + Mời bạn
+                    </button>
+                  </form>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handlePushTrackToRoom({ url: roomTrackUrl });
+                    }}
+                    className="mus-inline-row"
+                  >
+                    <input
+                      className="pf-input"
+                      type="url"
+                      required
+                      placeholder="Dán link nhạc để phát chung trong phòng..."
+                      value={roomTrackUrl}
+                      onChange={(e) => setRoomTrackUrl(e.target.value)}
+                    />
+                    <button type="submit" className="cf-btn-primary" disabled={roomBusy || !roomTrackUrl.trim()}>
+                      + Thêm vào phòng
+                    </button>
+                  </form>
+                </div>
+
+                {/* Room synchronized queue */}
+                <div style={{ display: "grid", gap: 6, maxHeight: 250, overflowY: "auto" }}>
+                  {activeRoom.queue.length === 0 ? (
+                    <div style={{ padding: 20, textAlign: "center", fontSize: "0.84rem", color: "hsl(var(--text-muted))" }}>
+                      Hàng đợi phòng đang trống — hãy dán link ở trên hoặc bấm{" "}
+                      <strong>+ Phòng</strong> ở danh sách nhạc cá nhân bên phải!
+                    </div>
+                  ) : (
+                    activeRoom.queue.map((qItem, idx) => {
+                      const isCur = qItem.id === activeRoom.room.currentTrackId;
+                      return (
+                        <div
+                          key={qItem.id}
+                          className={`mus-track-item ${isCur ? "is-active" : ""}`}
+                          onClick={() => void sendRoomControl("select", { trackId: qItem.id })}
+                          role="button"
+                          tabIndex={0}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
+                            <span style={{ fontSize: "0.74rem", opacity: 0.65, width: 18, textAlign: "center" }}>
+                              {isCur && activeRoom.room.isPlaying ? "🔊" : idx + 1}
+                            </span>
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div
+                                style={{
+                                  fontWeight: 700,
+                                  fontSize: "0.86rem",
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {qItem.title}
+                              </div>
+                              <div style={{ fontSize: "0.72rem", color: "hsl(var(--text-muted))" }}>
+                                {PROVIDER_META[qItem.provider].label} · Thêm bởi @{qItem.addedBy}
+                              </div>
+                            </div>
+                          </div>
+                          {(isHost || qItem.addedBy.toLowerCase() === user.username.toLowerCase()) && (
+                            <button
+                              type="button"
+                              className="jv-chip"
+                              style={{ padding: "3px 7px", fontSize: "0.72rem", color: "#ef4444" }}
+                              onClick={(e) => void handleRemoveRoomTrack(qItem.id, e)}
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="mus-room-head">
+                  <div>
+                    <strong style={{ fontSize: "0.98rem" }}>🎧 Phòng Nghe Nhạc Chung</strong>
+                    <div style={{ fontSize: "0.78rem", color: "hsl(var(--text-muted))" }}>
+                      Tạo phòng để 1 hoặc nhiều người cùng nghe chung một hàng đợi đồng bộ thời gian thực.
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      type="button"
+                      className="cf-btn-ghost"
+                      style={{ padding: "5px 10px", fontSize: "0.78rem" }}
+                      onClick={() => void refreshRooms()}
+                    >
+                      ↻ Làm mới
+                    </button>
+                    <button
+                      type="button"
+                      className="cf-btn-primary"
+                      style={{ padding: "5px 11px", fontSize: "0.78rem" }}
+                      onClick={() => setShowCreateRoom((v) => !v)}
+                    >
+                      {showCreateRoom ? "Đóng" : "+ Tạo phòng mới"}
+                    </button>
+                  </div>
+                </div>
+
+                {showCreateRoom && (
+                  <form
+                    onSubmit={handleCreateRoom}
+                    style={{
+                      display: "grid",
+                      gap: 8,
+                      padding: 12,
+                      borderRadius: 10,
+                      background: "hsl(var(--surface-raised))",
+                      border: "1px solid hsl(var(--border-subtle))",
+                    }}
+                  >
+                    <div className="mus-inline-row">
+                      <input
+                        className="pf-input"
+                        type="text"
+                        maxLength={60}
+                        required
+                        placeholder="Tên phòng (vd: Phòng Chill 2 người)..."
+                        value={newRoomName}
+                        onChange={(e) => setNewRoomName(e.target.value)}
+                      />
+                      <button type="submit" className="cf-btn-primary" disabled={roomBusy}>
+                        Tạo phòng
+                      </button>
+                    </div>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "0.8rem" }}>
+                      <input
+                        type="checkbox"
+                        checked={newRoomPublic}
+                        onChange={(e) => setNewRoomPublic(e.target.checked)}
+                      />
+                      Phòng công khai (bỏ chọn nếu chỉ muốn mời qua mã / username)
+                    </label>
+                  </form>
+                )}
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (joinCodeInput.trim()) void handleJoinRoom({ inviteCode: joinCodeInput.trim() });
+                  }}
+                  className="mus-inline-row"
+                >
+                  <input
+                    className="pf-input"
+                    type="text"
+                    maxLength={12}
+                    placeholder="Nhập mã mời phòng (vd: A7B9K2)..."
+                    value={joinCodeInput}
+                    onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
+                  />
+                  <button
+                    type="submit"
+                    className="cf-btn-ghost"
+                    disabled={roomBusy || !joinCodeInput.trim()}
+                  >
+                    Vào bằng mã
+                  </button>
+                </form>
+
+                <div style={{ display: "grid", gap: 6, maxHeight: 240, overflowY: "auto" }}>
+                  {rooms.length === 0 ? (
+                    <div style={{ padding: 18, textAlign: "center", fontSize: "0.84rem", color: "hsl(var(--text-muted))" }}>
+                      Chưa có phòng nào đang mở. Bấm <strong>+ Tạo phòng mới</strong> để rủ bạn bè cùng nghe!
+                    </div>
+                  ) : (
+                    rooms.map((rm) => (
+                      <div key={rm.id} className="mus-room-card">
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            <strong>{rm.name}</strong>
+                            <span style={{ fontSize: "0.72rem", color: "hsl(var(--text-muted))" }}>
+                              {rm.isPublic ? "🌐 Công khai" : "🔒 Riêng tư"} · @{rm.host}
+                            </span>
+                          </div>
+                          <div
+                            style={{
+                              fontSize: "0.74rem",
+                              color: "hsl(var(--text-muted))",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {rm.activeListeners} đang nghe · {rm.memberCount} thành viên ·{" "}
+                            {rm.queueCount} bài
+                            {rm.currentTrackTitle ? ` · 🎵 ${rm.currentTrackTitle}` : ""}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="cf-btn-primary"
+                          style={{ padding: "6px 12px", fontSize: "0.78rem", flexShrink: 0 }}
+                          onClick={() => void handleJoinRoom({ roomId: rm.id })}
+                        >
+                          Vào nghe
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </>
             )}
           </div>
-
-          {activeTrack ? (
-            <div className={playerBoxClass}>
-              {activeTrack.provider === "audio" ? (
-                <div className="mus-audio-stage">
-                  <div>
-                    <div style={{ fontSize: "0.8rem", opacity: 0.72 }}>Đang phát tệp Audio</div>
-                    <strong style={{ fontSize: "1.05rem" }}>{activeTrack.title}</strong>
-                  </div>
-                  <audio key={activeTrack.embedUrl} src={activeTrack.embedUrl} controls autoPlay />
-                </div>
-              ) : (
-                <iframe
-                  key={activeTrack.id + "::" + activeTrack.embedUrl}
-                  src={activeTrack.embedUrl}
-                  title={activeTrack.title}
-                  allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
-                  allowFullScreen
-                />
-              )}
-            </div>
-          ) : (
-            <div style={{ padding: 36, textAlign: "center", color: "hsl(var(--text-muted))" }}>
-              Chưa có bài nhạc nào đang phát.
-            </div>
-          )}
-
-          {activeTrack && (
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, fontSize: "0.82rem", color: "hsl(var(--text-muted))" }}>
-              <span>
-                Đề xuất bởi{" "}
-                <Link
-                  to={`/profile/${encodeURIComponent(activeTrack.addedBy)}`}
-                  style={{ fontWeight: 700, color: "inherit" }}
-                >
-                  @{activeTrack.addedBy}
-                </Link>
-                {activeTrack.note ? ` · ${activeTrack.note}` : ""}
-              </span>
-              <a
-                className="cf-btn-ghost"
-                style={{ padding: "4px 10px", fontSize: "0.76rem" }}
-                href={activeTrack.sourceUrl}
-                target="_blank"
-                rel="noreferrer"
-              >
-                ↗ Mở link gốc
-              </a>
-            </div>
-          )}
         </div>
 
-        {/* RIGHT: COMMUNITY PLAYLIST */}
+        {/* RIGHT COLUMN: PRIVATE LIBRARY & PLAYLISTS */}
         <div className="mus-list-card">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-            <h2 style={{ margin: 0, fontSize: "1.1rem" }}>
-              Playlist Server ({filteredTracks.length})
-            </h2>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <h2 style={{ margin: 0, fontSize: "1.08rem" }}>Playlist riêng của tôi</h2>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                type="button"
+                className="cf-btn-ghost"
+                style={{ padding: "5px 10px", fontSize: "0.78rem" }}
+                onClick={() => setShowNewPlaylist((v) => !v)}
+              >
+                {showNewPlaylist ? "Đóng" : "+ Tạo Playlist"}
+              </button>
+              {visibleTracks.length > 0 && (
+                <button
+                  type="button"
+                  className="cf-btn-primary"
+                  style={{ padding: "5px 10px", fontSize: "0.78rem" }}
+                  onClick={() => playPlaylist(selectedPlaylistId)}
+                >
+                  ▶ Phát hết ({visibleTracks.length})
+                </button>
+              )}
+            </div>
+          </div>
+
+          {showNewPlaylist && (
+            <form onSubmit={handleCreatePlaylist} className="mus-inline-row">
+              <input
+                className="pf-input"
+                type="text"
+                maxLength={60}
+                required
+                placeholder="Tên Playlist mới (vd: Chill mở rương)..."
+                value={newPlaylistName}
+                onChange={(e) => setNewPlaylistName(e.target.value)}
+              />
+              <button type="submit" className="cf-btn-primary">
+                Tạo
+              </button>
+            </form>
+          )}
+
+          {/* Playlist tabs */}
+          <div className="mus-playlist-pills">
+            <button
+              type="button"
+              className={`jv-chip ${selectedPlaylistId === "all" ? "is-active" : ""}`}
+              onClick={() => setSelectedPlaylistId("all")}
+            >
+              Tất cả ({tracks.length})
+            </button>
+            {playlists.map((pl) => (
+              <div key={pl.id} className="mus-playlist-chip-group">
+                <button
+                  type="button"
+                  className={`jv-chip ${selectedPlaylistId === pl.id ? "is-active" : ""}`}
+                  onClick={() => setSelectedPlaylistId(pl.id)}
+                >
+                  {pl.name} ({pl.trackIds.length})
+                </button>
+                <button
+                  type="button"
+                  className="jv-chip"
+                  style={{ padding: "5px 9px", opacity: 0.72 }}
+                  title={`Xóa playlist ${pl.name}`}
+                  onClick={() => void handleDeletePlaylist(pl.id, pl.name)}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
           </div>
 
           <input
             className="pf-input"
             type="search"
-            placeholder="Tìm theo tên bài hát hoặc người đăng..."
+            placeholder="Tìm trong thư viện riêng..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
 
-          <div className="jv-chip-row">
-            {(["all", "youtube", "spotify", "soundcloud", "audio"] as const).map((p) => (
-              <button
-                key={p}
-                type="button"
-                className={`jv-chip ${filterProvider === p ? "is-active" : ""}`}
-                onClick={() => setFilterProvider(p)}
-              >
-                {p === "all" ? "Tất cả" : `${PROVIDER_META[p].icon} ${PROVIDER_META[p].label}`}
-              </button>
-            ))}
-          </div>
-
           <div className="mus-track-list">
-            {loading && tracks.length === 0 ? (
-              <p style={{ margin: 0, color: "hsl(var(--text-muted))" }}>Đang tải playlist...</p>
-            ) : filteredTracks.length === 0 ? (
-              <p style={{ margin: 0, color: "hsl(var(--text-muted))" }}>
-                Chưa có bài nhạc nào khớp bộ lọc.
-              </p>
+            {loading ? (
+              <div style={{ padding: 24, textAlign: "center", color: "hsl(var(--text-muted))" }}>
+                Đang tải thư viện nhạc riêng…
+              </div>
+            ) : visibleTracks.length === 0 ? (
+              <div style={{ padding: 24, textAlign: "center", color: "hsl(var(--text-muted))" }}>
+                {selectedPlaylistId === "all"
+                  ? "Thư viện riêng của bạn đang trống. Hãy dán link YouTube / SoundCloud ở trên để thêm bài!"
+                  : "Playlist này chưa có bài hát nào."}
+              </div>
             ) : (
-              filteredTracks.map((t) => {
-                const isActive = activeTrack?.id === t.id;
-                const canDelete =
-                  Boolean(user) &&
-                  (user?.role === "admin" ||
-                    user?.username.toLowerCase() === t.addedBy.toLowerCase());
+              visibleTracks.map((t, index) => {
+                const isSelected = !activeRoom && activeTrack?.id === t.id;
                 return (
                   <div
                     key={t.id}
+                    className={`mus-track-item ${isSelected ? "is-active" : ""}`}
+                    onClick={() => playTrack(t, visibleTracks, currentQueueLabel)}
                     role="button"
                     tabIndex={0}
-                    className={`mus-track-item ${isActive ? "is-active" : ""}`}
-                    onClick={() => setActiveTrack(t)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
-                        setActiveTrack(t);
+                        playTrack(t, visibleTracks, currentQueueLabel);
                       }
                     }}
                   >
                     <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1 }}>
-                      <span className="mus-track-thumb">
-                        {t.thumbnailUrl ? (
-                          <img src={t.thumbnailUrl} alt={t.title} loading="lazy" />
-                        ) : (
-                          PROVIDER_META[t.provider].icon
-                        )}
+                      <span style={{ fontSize: "0.74rem", opacity: 0.6, width: 18, textAlign: "center" }}>
+                        {isSelected && isPlaying ? "🔊" : index + 1}
                       </span>
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontWeight: 700, fontSize: "0.88rem", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      <div className="mus-track-thumb">
+                        {t.thumbnailUrl ? <img src={t.thumbnailUrl} alt="" loading="lazy" /> : "🎵"}
+                      </div>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div
+                          style={{
+                            fontWeight: 700,
+                            fontSize: "0.88rem",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
                           {t.title}
                         </div>
-                        <div style={{ fontSize: "0.74rem", color: "hsl(var(--text-muted))", display: "flex", gap: 6, alignItems: "center" }}>
-                          <span>{PROVIDER_META[t.provider].label}</span>
-                          <span>· @{t.addedBy}</span>
+                        <div
+                          style={{
+                            fontSize: "0.74rem",
+                            color: "hsl(var(--text-muted))",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {PROVIDER_META[t.provider].label}
+                          {t.artist ? ` · ${t.artist}` : ""}
                         </div>
                       </div>
                     </div>
 
-                    {canDelete && (
-                      <button
-                        type="button"
-                        className="chat-msg-del"
-                        title="Xóa khỏi playlist"
-                        onClick={(ev) => handleDeleteTrack(t, ev)}
-                      >
-                        🗑
-                      </button>
-                    )}
+                    <div
+                      style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {activeRoom && (
+                        <button
+                          type="button"
+                          className="jv-chip"
+                          style={{ padding: "3px 8px", fontSize: "0.72rem" }}
+                          title="Đưa bài này vào phòng nghe chung đang mở"
+                          onClick={() =>
+                            void handlePushTrackToRoom({
+                              url: t.sourceUrl,
+                              title: t.title,
+                              artist: t.artist,
+                              thumbnailUrl: t.thumbnailUrl,
+                            })
+                          }
+                        >
+                          + Phòng
+                        </button>
+                      )}
+                      {selectedPlaylistId === "all" && playlists.length > 0 && (
+                        <select
+                          aria-label={`Thêm ${t.title} vào Playlist`}
+                          value=""
+                          onChange={(e) => {
+                            if (e.target.value) void handleAssignTrackToPlaylist(t.id, e.target.value);
+                          }}
+                          style={{
+                            maxWidth: 96,
+                            padding: "3px 6px",
+                            borderRadius: 6,
+                            fontSize: "0.72rem",
+                            border: "1px solid hsl(var(--border-subtle))",
+                            background: "hsl(var(--surface-raised))",
+                            color: "inherit",
+                          }}
+                        >
+                          <option value="">+ Playlist</option>
+                          {playlists
+                            .filter((pl) => !t.playlistIds.includes(pl.id))
+                            .map((pl) => (
+                              <option key={pl.id} value={pl.id}>
+                                {pl.name}
+                              </option>
+                            ))}
+                        </select>
+                      )}
+                      {selectedPlaylistId !== "all" ? (
+                        <button
+                          type="button"
+                          className="jv-chip"
+                          style={{ padding: "3px 7px", fontSize: "0.72rem" }}
+                          title="Gỡ khỏi Playlist này"
+                          onClick={(e) => void handleRemoveFromPlaylist(selectedPlaylistId, t.id, e)}
+                        >
+                          Gỡ
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="jv-chip"
+                          style={{ padding: "3px 7px", fontSize: "0.72rem", color: "#ef4444" }}
+                          title="Xóa bài khỏi thư viện"
+                          onClick={(e) => void handleDeleteTrack(t, e)}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })
@@ -455,4 +1207,3 @@ export function MusicPage() {
     </main>
   );
 }
-

@@ -397,6 +397,11 @@ export function UpgradePage() {
               <div style={{ marginTop: 6, fontWeight: 800, color: "hsl(var(--mc-gold))" }}>
                 {formatCoin(displayTarget.value)} Coin
               </div>
+              {displayInputValue > 0 && displayTarget.value <= displayInputValue && (
+                <div style={{ marginTop: 6, fontSize: 11, color: "#ef4444", fontWeight: 700 }}>
+                  ⚠️ Giá đích thấp hơn hoặc bằng tổng cược
+                </div>
+              )}
             </>
           ) : (
             <p className="meta">Chọn 1 vật phẩm đích</p>

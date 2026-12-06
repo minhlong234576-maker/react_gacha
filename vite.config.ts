@@ -6,6 +6,29 @@ export default defineConfig({
   resolve: {
     dedupe: ["three"],
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules")) {
+            if (id.includes("three") || id.includes("@react-three")) {
+              return "vendor-three";
+            }
+            if (
+              id.includes("react-dom") ||
+              id.includes("react-router") ||
+              /[\\/]node_modules[\\/]react[\\/]/.test(id) ||
+              id.includes("scheduler")
+            ) {
+              return "vendor-react";
+            }
+            return "vendor";
+          }
+        },
+      },
+    },
+    chunkSizeWarningLimit: 1000,
+  },
   server: {
     port: 5173,
     host: true,

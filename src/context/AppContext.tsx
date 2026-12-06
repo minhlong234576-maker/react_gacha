@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import {
   CASES as FALLBACK_CASES,
   CaseItemPoolEntry,
@@ -63,8 +63,15 @@ interface AppContextValue {
   updateUserLocal: (next: UserState) => void;
   login: (username: string, password?: string) => Promise<{ error?: string }>;
   logout: () => void;
-  openCase: (caseId: string) => Promise<{ wonItem?: CaseItemPoolEntry; error?: string }>;
-  sellInventoryItem: (uid: string) => Promise<void>;
+  openCase: (
+    caseId: string,
+    deferCommit?: boolean,
+  ) => Promise<{
+    wonItem?: CaseItemPoolEntry;
+    commitResult?: () => void;
+    error?: string;
+  }>;
+  sellInventoryItem: (uid: string) => Promise<{ error?: string }>;
   sellAllInventory: () => Promise<{ totalSold?: number; error?: string }>;
   withdrawInventoryItem: (uid: string) => Promise<{ error?: string }>;
   spinRoulette: (
@@ -83,6 +90,7 @@ interface AppContextValue {
     playerItem?: CaseItemPoolEntry;
     botItem?: CaseItemPoolEntry;
     won?: boolean;
+    tieBreak?: boolean;
     error?: string;
   }>;
   upgradeItems: (
@@ -184,38 +192,47 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const [casesRes, dropsRes, statsRes] = await Promise.all([
-          apiJson<{ cases: JellyCase[] }>("/api/cases"),
-          apiJson<{ drops: DropItem[]; best: DropItem | null }>("/api/drops"),
-          apiJson<ServerStats>("/api/stats").catch(() => null),
-        ]);
+
+    void apiJson<{ cases: JellyCase[] }>("/api/cases")
+      .then((casesRes) => {
+        if (!cancelled && casesRes.cases?.length) setCases(casesRes.cases);
+      })
+      .catch(() => {
+        /* fallback to static seed */
+      });
+
+    void apiJson<{ drops: DropItem[]; best: DropItem | null }>("/api/drops")
+      .then((dropsRes) => {
         if (cancelled) return;
-        if (casesRes.cases?.length) setCases(casesRes.cases);
         if (dropsRes.drops?.length) setDrops(dropsRes.drops);
         if (dropsRes.best) setBestDrop(dropsRes.best);
-        if (statsRes) setServerStats(statsRes);
-      } catch {
-        /* fallback to static seed */
-      }
-      try {
-        const meRes = await apiJson<{
-          authenticated?: boolean;
-          user: UserState | null;
-          inventory: InventoryItem[];
-        }>("/api/me");
+      })
+      .catch(() => {});
+
+    void apiJson<ServerStats>("/api/stats")
+      .then((statsRes) => {
+        if (!cancelled && statsRes) setServerStats(statsRes);
+      })
+      .catch(() => {});
+
+    void apiJson<{
+      authenticated?: boolean;
+      user: UserState | null;
+      inventory: InventoryItem[];
+    }>("/api/me")
+      .then((meRes) => {
         if (!cancelled) {
           persistUser(meRes.user || null);
           persistInventory(meRes.inventory || []);
         }
-      } catch {
+      })
+      .catch(() => {
         if (!cancelled) {
           persistUser(null);
           persistInventory([]);
         }
-      }
-    })();
+      });
+
     return () => {
       cancelled = true;
     };
@@ -259,7 +276,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [persistInventory, persistUser]);
 
   const openCase = useCallback(
-    async (caseId: string) => {
+    async (caseId: string, deferCommit = false) => {
       if (!user) return { error: "Bạn cần đăng nhập." };
       try {
         const res = await apiJson<{
@@ -273,20 +290,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           body: JSON.stringify({ username: user.username, caseId }),
         });
         persistUser(res.user);
-        persistInventory([res.inventoryItem, ...inventory]);
-        if (res.drops) setDrops(res.drops);
-        if (res.best) setBestDrop(res.best);
-        return { wonItem: res.wonItem };
+        let committed = false;
+        const commitResult = () => {
+          if (committed) return;
+          committed = true;
+          setInventory((prev) => {
+            const next = [res.inventoryItem, ...prev.filter((x) => x.uid !== res.inventoryItem.uid)];
+            try {
+              localStorage.setItem("jv_inventory", JSON.stringify(next));
+            } catch {
+              /* ignore */
+            }
+            return next;
+          });
+          if (res.drops) setDrops(res.drops);
+          if (res.best) setBestDrop(res.best);
+        };
+        if (!deferCommit) commitResult();
+        return { wonItem: res.wonItem, commitResult };
       } catch (err) {
         return { error: err instanceof Error ? err.message : "Không mở được rương." };
       }
     },
-    [inventory, persistInventory, persistUser, user],
+    [persistUser, user],
   );
 
   const sellInventoryItem = useCallback(
     async (uid: string) => {
-      if (!user) return;
+      if (!user) return { error: "Bạn cần đăng nhập." };
       try {
         const res = await apiJson<{ user: UserState; inventory: InventoryItem[] }>(
           "/api/inventory/sell",
@@ -297,8 +328,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         );
         persistUser(res.user);
         persistInventory(res.inventory);
-      } catch {
-        /* ignore */
+        return {};
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : "Không bán được vật phẩm." };
       }
     },
     [persistInventory, persistUser, user],
@@ -380,6 +412,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           playerItem: CaseItemPoolEntry;
           botItem: CaseItemPoolEntry;
           won: boolean;
+          tieBreak?: boolean;
           drops: DropItem[];
           best: DropItem | null;
         }>("/api/battles/play", {
@@ -390,7 +423,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         persistInventory(res.inventory);
         if (res.drops) setDrops(res.drops);
         if (res.best) setBestDrop(res.best);
-        return { playerItem: res.playerItem, botItem: res.botItem, won: res.won };
+        return {
+          playerItem: res.playerItem,
+          botItem: res.botItem,
+          won: res.won,
+          tieBreak: Boolean(res.tieBreak),
+        };
       } catch (err) {
         return { error: err instanceof Error ? err.message : "Lỗi tạo trận." };
       }
@@ -448,34 +486,53 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [persistUser, user]);
 
-  return (
-    <AppContext.Provider
-      value={{
-        user,
-        cases,
-        inventory,
-        drops,
-        bestDrop,
-        serverStats,
-        theme,
-        toggleTheme,
-        setCases,
-        updateUserLocal: persistUser,
-        login,
-        logout,
-        openCase,
-        sellInventoryItem,
-        sellAllInventory,
-        withdrawInventoryItem,
-        spinRoulette,
-        playBattle,
-        upgradeItems,
-        claimBonus,
-      }}
-    >
-      {children}
-    </AppContext.Provider>
+  const contextValue = useMemo(
+    () => ({
+      user,
+      cases,
+      inventory,
+      drops,
+      bestDrop,
+      serverStats,
+      theme,
+      toggleTheme,
+      setCases,
+      updateUserLocal: persistUser,
+      login,
+      logout,
+      openCase,
+      sellInventoryItem,
+      sellAllInventory,
+      withdrawInventoryItem,
+      spinRoulette,
+      playBattle,
+      upgradeItems,
+      claimBonus,
+    }),
+    [
+      bestDrop,
+      cases,
+      claimBonus,
+      drops,
+      inventory,
+      login,
+      logout,
+      openCase,
+      persistUser,
+      playBattle,
+      sellAllInventory,
+      sellInventoryItem,
+      serverStats,
+      spinRoulette,
+      theme,
+      toggleTheme,
+      upgradeItems,
+      user,
+      withdrawInventoryItem,
+    ],
   );
+
+  return <AppContext.Provider value={contextValue}>{children}</AppContext.Provider>;
 }
 
 export function useApp() {

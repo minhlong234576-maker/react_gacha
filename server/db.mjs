@@ -24,6 +24,11 @@ function createConnection() {
   const db = new DatabaseSync(DB_PATH);
   db.exec(`
     PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
+    PRAGMA cache_size = -64000;
+    PRAGMA mmap_size = 268435456;
+    PRAGMA temp_store = MEMORY;
+    PRAGMA busy_timeout = 5000;
     PRAGMA foreign_keys = ON;
 
     CREATE TABLE IF NOT EXISTS cases (
@@ -183,6 +188,56 @@ function createConnection() {
       created_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS music_playlists (
+      id TEXT PRIMARY KEY,
+      owner TEXT NOT NULL,
+      name TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS music_playlist_items (
+      playlist_id TEXT NOT NULL REFERENCES music_playlists(id) ON DELETE CASCADE,
+      track_id TEXT NOT NULL REFERENCES music_tracks(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL DEFAULT 0,
+      added_at INTEGER NOT NULL,
+      PRIMARY KEY (playlist_id, track_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS music_rooms (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      invite_code TEXT NOT NULL UNIQUE,
+      host TEXT NOT NULL,
+      is_public INTEGER NOT NULL DEFAULT 1,
+      current_track_id TEXT NOT NULL DEFAULT '',
+      is_playing INTEGER NOT NULL DEFAULT 0,
+      position_sec REAL NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS music_room_members (
+      room_id TEXT NOT NULL REFERENCES music_rooms(id) ON DELETE CASCADE,
+      username TEXT NOT NULL,
+      joined_at INTEGER NOT NULL,
+      PRIMARY KEY (room_id, username)
+    );
+
+    CREATE TABLE IF NOT EXISTS music_room_queue (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL REFERENCES music_rooms(id) ON DELETE CASCADE,
+      added_by TEXT NOT NULL,
+      title TEXT NOT NULL,
+      artist TEXT NOT NULL DEFAULT '',
+      source_url TEXT NOT NULL,
+      embed_url TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      video_id TEXT NOT NULL DEFAULT '',
+      thumbnail_url TEXT NOT NULL DEFAULT '',
+      position INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS build_jobs (
       id TEXT PRIMARY KEY,
       owner TEXT NOT NULL,
@@ -210,16 +265,28 @@ function createConnection() {
       UNIQUE(job_id, applicant)
     );
 
+    CREATE TABLE IF NOT EXISTS meta_flags (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_case_items_case ON case_items(case_id);
     CREATE INDEX IF NOT EXISTS idx_inventory_user ON inventory(username, obtained_at DESC);
     CREATE INDEX IF NOT EXISTS idx_drops_created ON drops(id DESC);
+    CREATE INDEX IF NOT EXISTS idx_drops_value ON drops(value DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_chat_messages_room ON chat_messages(room_id, id DESC);
     CREATE INDEX IF NOT EXISTS idx_chat_members_room ON chat_room_members(room_id);
+    CREATE INDEX IF NOT EXISTS idx_chat_members_user ON chat_room_members(username);
     CREATE INDEX IF NOT EXISTS idx_chat_emotes_created ON chat_emotes(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_music_tracks_created ON music_tracks(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_music_tracks_owner ON music_tracks(added_by, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_music_playlists_owner ON music_playlists(owner, created_at ASC);
+    CREATE INDEX IF NOT EXISTS idx_music_room_members_user ON music_room_members(username);
+    CREATE INDEX IF NOT EXISTS idx_music_room_queue_room ON music_room_queue(room_id, position ASC, created_at ASC);
     CREATE INDEX IF NOT EXISTS idx_build_jobs_created ON build_jobs(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_build_apps_job ON build_applications(job_id, created_at ASC);
+    CREATE INDEX IF NOT EXISTS idx_players_role_bal ON players(role DESC, balance DESC);
   `);
 
   const playerCols = new Set(db.prepare("PRAGMA table_info(players)").all().map((c) => c.name));
@@ -267,6 +334,17 @@ function createConnection() {
   }
   if (!playerCols.has("updated_at")) {
     db.exec(`ALTER TABLE players ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0`);
+  }
+
+  const musicCols = new Set(db.prepare("PRAGMA table_info(music_tracks)").all().map((c) => c.name));
+  if (!musicCols.has("artist")) {
+    db.exec(`ALTER TABLE music_tracks ADD COLUMN artist TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!musicCols.has("video_id")) {
+    db.exec(`ALTER TABLE music_tracks ADD COLUMN video_id TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!musicCols.has("lyrics")) {
+    db.exec(`ALTER TABLE music_tracks ADD COLUMN lyrics TEXT NOT NULL DEFAULT ''`);
   }
   return db;
 }
@@ -343,6 +421,7 @@ export function seedIfEmpty() {
 
     db.exec("COMMIT");
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    invalidateCasesCache();
     return true;
   } catch (err) {
     db.exec("ROLLBACK");
@@ -370,17 +449,67 @@ function withTransaction(fn) {
   }
 }
 
-function rollWeighted(pool) {
-  const total = pool.reduce((s, x) => s + x.chance, 0);
-  let r = Math.random() * total;
-  for (const item of pool) {
-    r -= item.chance;
-    if (r <= 0) return item;
+function secureRandomFloat() {
+  return crypto.randomBytes(4).readUInt32BE(0) / 0x100000000;
+}
+
+export function rollWeighted(pool) {
+  const valid = (pool || []).filter((item) => Number(item?.chance) > 0);
+  if (!valid.length) {
+    throw new ApiError(400, "EMPTY_POOL", "Rương hiện chưa có vật phẩm hợp lệ để mở.");
   }
-  return pool[0];
+  const total = valid.reduce((s, x) => s + Number(x.chance), 0);
+  let r = secureRandomFloat() * total;
+  for (const item of valid) {
+    r -= Number(item.chance);
+    if (r < 0) return item;
+  }
+  return valid[valid.length - 1];
+}
+
+function rebalanceSeedCasesV3() {
+  const flag = db.prepare("SELECT value FROM meta_flags WHERE key = 'cases_rebalanced_v3'").get();
+  if (flag) return;
+
+  withTransaction(() => {
+    const updateCase = db.prepare(
+      "UPDATE cases SET item_count = ?, description = ? WHERE id = ?",
+    );
+    const updateItem = db.prepare(
+      "UPDATE case_items SET value = ?, chance = ?, rarity = ?, color = ?, name = ? WHERE case_id = ? AND item_id = ?",
+    );
+    for (const c of SEED_CASES) {
+      updateCase.run(c.pool.length, c.description, c.id);
+      for (const item of c.pool) {
+        updateItem.run(
+          item.value,
+          item.chance,
+          item.rarity,
+          item.color,
+          item.name,
+          c.id,
+          item.item_id,
+        );
+      }
+      db.prepare(
+        "UPDATE cases SET item_count = (SELECT COUNT(*) FROM case_items WHERE case_id = ?) WHERE id = ?",
+      ).run(c.id, c.id);
+    }
+    db.prepare(
+      "INSERT OR REPLACE INTO meta_flags (key, value) VALUES ('cases_rebalanced_v3', ?)",
+    ).run(String(Date.now()));
+  });
+  invalidateCasesCache();
+}
+
+let casesCache = null;
+
+export function invalidateCasesCache() {
+  casesCache = null;
 }
 
 export function getCases() {
+  if (casesCache) return casesCache;
   const caseRows = db
     .prepare("SELECT * FROM cases ORDER BY sort_order ASC")
     .all();
@@ -399,19 +528,23 @@ export function getCases() {
       chance: item.chance,
     });
   }
-  return caseRows.map((c) => ({
-    id: c.id,
-    name: c.name,
-    itemCount: c.item_count,
-    price: c.price,
-    priceFmt: c.price_fmt,
-    accent: c.accent,
-    chestVariant: c.chest_variant,
-    image: c.image,
-    themeTag: c.theme_tag,
-    description: c.description,
-    pool: byCase.get(c.id) || [],
-  }));
+  casesCache = caseRows.map((c) => {
+    const pool = byCase.get(c.id) || [];
+    return {
+      id: c.id,
+      name: c.name,
+      itemCount: pool.length,
+      price: c.price,
+      priceFmt: c.price_fmt,
+      accent: c.accent,
+      chestVariant: c.chest_variant,
+      image: c.image,
+      themeTag: c.theme_tag,
+      description: c.description,
+      pool,
+    };
+  });
+  return casesCache;
 }
 
 export function getDrops() {
@@ -565,6 +698,7 @@ export function updateCasePriceTx(caseId, price, description) {
       nextDesc,
       caseId,
     );
+    invalidateCasesCache();
     return getCases();
   });
 }
@@ -621,12 +755,19 @@ export function addItemToCaseTx(caseId, input) {
       "UPDATE cases SET item_count = (SELECT COUNT(*) FROM case_items WHERE case_id = ?) WHERE id = ?",
     ).run(caseId, caseId);
 
+    invalidateCasesCache();
     return getCases();
   });
 }
 
 export function removeItemFromCaseTx(caseId, itemId) {
   return withTransaction(() => {
+    const countRow = db
+      .prepare("SELECT COUNT(*) AS cnt FROM case_items WHERE case_id = ?")
+      .get(caseId);
+    if (Number(countRow?.cnt || 0) <= 1) {
+      throw new ApiError(400, "MIN_ONE_ITEM", "Mỗi rương phải giữ lại ít nhất 1 vật phẩm.");
+    }
     const res = db
       .prepare("DELETE FROM case_items WHERE case_id = ? AND item_id = ?")
       .run(caseId, itemId);
@@ -636,6 +777,173 @@ export function removeItemFromCaseTx(caseId, itemId) {
     db.prepare(
       "UPDATE cases SET item_count = (SELECT COUNT(*) FROM case_items WHERE case_id = ?) WHERE id = ?",
     ).run(caseId, caseId);
+    invalidateCasesCache();
+    return getCases();
+  });
+}
+
+const CHEST_VARIANT_DEFAULTS = {
+  nature: { image: "/static/cases/chest-nature.png", accent: "#34d399" },
+  royal: { image: "/static/cases/chest-royal.png", accent: "#fbbf24" },
+  ocean: { image: "/static/cases/chest-ocean.png", accent: "#38bdf8" },
+  candy: { image: "/static/cases/chest-candy.png", accent: "#f472b6" },
+};
+
+function slugifyCaseId(name) {
+  const ascii = String(name || "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "d")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 44);
+  if (!ascii) return `case-${crypto.randomBytes(3).toString("hex")}`;
+  return /^[a-z0-9]/.test(ascii) ? ascii : `case-${ascii}`;
+}
+
+export function createCaseTx(input) {
+  const name = String(input?.name || "").trim();
+  if (!name || name.length > 64) {
+    throw new ApiError(400, "VALIDATION_ERROR", "Tên rương phải từ 1–64 ký tự.");
+  }
+
+  const price = Math.floor(Number(input?.price));
+  if (!Number.isFinite(price) || price < 0 || price > 1_000_000_000) {
+    throw new ApiError(400, "VALIDATION_ERROR", "Giá rương không hợp lệ.");
+  }
+
+  const rawVariant = String(input?.chestVariant || "royal").trim().toLowerCase();
+  const chestVariant = Object.hasOwn(CHEST_VARIANT_DEFAULTS, rawVariant) ? rawVariant : "royal";
+  const defaults = CHEST_VARIANT_DEFAULTS[chestVariant];
+
+  const rawAccent = String(input?.accent || "").trim();
+  const accent = /^#[0-9a-fA-F]{6}$/.test(rawAccent) ? rawAccent : defaults.accent;
+
+  const themeTag = String(input?.themeTag || "Tùy chỉnh").trim().slice(0, 24) || "Tùy chỉnh";
+  const description =
+    String(input?.description || "").trim().slice(0, 240) || "Rương tùy chỉnh JellyVale.";
+
+  const rawId = String(input?.id || "").trim().toLowerCase();
+  const id = rawId || slugifyCaseId(name);
+  if (!/^[a-z0-9][a-z0-9_-]{1,48}$/.test(id)) {
+    throw new ApiError(
+      400,
+      "VALIDATION_ERROR",
+      "Mã rương chỉ gồm chữ thường a-z, số, dấu - hoặc _ (2–49 ký tự).",
+    );
+  }
+
+  const init = input?.initialItem;
+  let initialItem;
+  if (init && String(init.item_id || "").trim()) {
+    const itemId = String(init.item_id || "").trim();
+    const itemName = String(init.name || itemId).trim();
+    const rarity = String(init.rarity || "milspec").trim().toLowerCase();
+    const itemValue = Math.floor(Number(init.value));
+    const itemChance = Number(init.chance);
+    if (!/^[a-zA-Z0-9_:-]{1,64}$/.test(itemId)) {
+      throw new ApiError(400, "VALIDATION_ERROR", "Mã vật phẩm khởi đầu không hợp lệ.");
+    }
+    if (!itemName) {
+      throw new ApiError(400, "VALIDATION_ERROR", "Tên vật phẩm khởi đầu không được trống.");
+    }
+    if (!Object.hasOwn(RARITY_COLOR_MAP, rarity)) {
+      throw new ApiError(400, "VALIDATION_ERROR", "Độ hiếm vật phẩm khởi đầu không hợp lệ.");
+    }
+    if (!Number.isFinite(itemValue) || itemValue < 0) {
+      throw new ApiError(400, "VALIDATION_ERROR", "Giá trị vật phẩm khởi đầu không hợp lệ.");
+    }
+    if (!Number.isFinite(itemChance) || itemChance <= 0 || itemChance > 100) {
+      throw new ApiError(400, "VALIDATION_ERROR", "Tỉ lệ vật phẩm khởi đầu phải thuộc (0, 100].");
+    }
+    initialItem = {
+      item_id: itemId,
+      name: itemName,
+      rarity,
+      color: RARITY_COLOR_MAP[rarity],
+      value: itemValue,
+      chance: itemChance,
+    };
+  } else {
+    initialItem = {
+      item_id: `${id.replace(/-/g, "_")}_item_1`,
+      name: `Vật phẩm ${name}`,
+      rarity: "milspec",
+      color: RARITY_COLOR_MAP.milspec,
+      value: Math.max(1000, Math.round(price * 0.9)),
+      chance: 100,
+    };
+  }
+
+  return withTransaction(() => {
+    const dup = db.prepare("SELECT id FROM cases WHERE id = ?").get(id);
+    if (dup) {
+      throw new ApiError(409, "DUPLICATE_CASE", `Rương với mã "${id}" đã tồn tại.`);
+    }
+    const maxSortRow = db.prepare("SELECT COALESCE(MAX(sort_order), -1) AS max_sort FROM cases").get();
+    const sortOrder = Number(maxSortRow?.max_sort ?? -1) + 1;
+
+    db.prepare(
+      `INSERT INTO cases (id, name, item_count, price, price_fmt, accent, chest_variant, image, theme_tag, description, sort_order)
+       VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      name,
+      price,
+      formatCoin(price),
+      accent,
+      chestVariant,
+      defaults.image,
+      themeTag,
+      description,
+      sortOrder,
+    );
+
+    db.prepare(
+      `INSERT INTO case_items (case_id, item_id, name, rarity, color, value, chance, image)
+       VALUES (?, ?, ?, ?, ?, ?, ?, '/static/items/_placeholder.svg')`,
+    ).run(
+      id,
+      initialItem.item_id,
+      initialItem.name,
+      initialItem.rarity,
+      initialItem.color,
+      initialItem.value,
+      initialItem.chance,
+    );
+
+    invalidateCasesCache();
+    return { createdId: id, cases: getCases() };
+  });
+}
+
+export function deleteCaseTx(caseId) {
+  const id = String(caseId || "").trim();
+  if (!id) throw new ApiError(400, "VALIDATION_ERROR", "Thiếu mã rương cần xóa.");
+
+  return withTransaction(() => {
+    const existing = db.prepare("SELECT id FROM cases WHERE id = ?").get(id);
+    if (!existing) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy rương.");
+
+    const totalRow = db.prepare("SELECT COUNT(*) AS cnt FROM cases").get();
+    if (Number(totalRow?.cnt || 0) <= 1) {
+      throw new ApiError(400, "MIN_ONE_CASE", "Hệ thống phải giữ lại ít nhất 1 rương.");
+    }
+
+    const invRow = db.prepare("SELECT COUNT(*) AS cnt FROM inventory WHERE case_id = ?").get(id);
+    if (Number(invRow?.cnt || 0) > 0) {
+      throw new ApiError(
+        409,
+        "CASE_IN_USE",
+        "Không thể xóa rương vì vẫn còn vật phẩm của rương này trong túi người chơi.",
+      );
+    }
+
+    db.prepare("DELETE FROM drops WHERE case_id = ?").run(id);
+    db.prepare("DELETE FROM cases WHERE id = ?").run(id);
+    invalidateCasesCache();
     return getCases();
   });
 }
@@ -663,6 +971,12 @@ export function withdrawInventoryTx(username, uid) {
       ...getPlayerState(username),
     };
   });
+}
+
+export function hasLocalPlayer(username) {
+  const clean = String(username || "").trim();
+  if (!clean) return false;
+  return Boolean(db.prepare("SELECT 1 FROM players WHERE username = ?").get(clean));
 }
 
 export function getPlayerState(username) {
@@ -799,8 +1113,15 @@ export function spinRouletteTx(username, side, bet) {
       throw new ApiError(400, "INSUFFICIENT_BALANCE", "Số dư Coin không đủ.");
     }
 
-    const r = Math.random();
-    const resultSide = r < 0.46 ? "village" : r < 0.92 ? "steve" : "pillager";
+    const roll = crypto.randomInt(0, 100);
+    let resultSide;
+    if (side === "pillager") {
+      resultSide = roll < 2 ? "pillager" : roll < 51 ? "village" : "steve";
+    } else if (side === "village") {
+      resultSide = roll < 25 ? "village" : roll < 98 ? "steve" : "pillager";
+    } else {
+      resultSide = roll < 25 ? "steve" : roll < 98 ? "village" : "pillager";
+    }
     const mult = resultSide === "pillager" ? 14 : 2;
     const payout = resultSide === side ? amount * mult : 0;
     const nextBalance = player.balance - amount + payout;
@@ -835,9 +1156,14 @@ export function playBattleTx(username, caseId, botName) {
     }
 
     const pool = db.prepare("SELECT * FROM case_items WHERE case_id = ?").all(caseId);
-    const playerItem = pool[Math.floor(Math.random() * pool.length)];
-    const botItem = pool[Math.floor(Math.random() * pool.length)];
-    const won = playerItem.value >= botItem.value;
+    const playerItem = rollWeighted(pool);
+    const botRollA = rollWeighted(pool);
+    const botRollB = rollWeighted(pool);
+    const botItem = botRollB.value > botRollA.value ? botRollB : botRollA;
+    const tieBreak = playerItem.value === botItem.value;
+    const won =
+      playerItem.value > botItem.value ||
+      (tieBreak && crypto.randomInt(0, 100) < 20);
     const now = Date.now();
     const nextBalance = player.balance - chest.price;
 
@@ -891,6 +1217,7 @@ export function playBattleTx(username, caseId, botName) {
       playerItem,
       botItem,
       won,
+      tieBreak,
       ...getDrops(),
     };
   });
@@ -933,8 +1260,8 @@ export function upgradeItemsTx(username, uids, targetItemId) {
     const totalInput = selected.reduce((s, i) => s + Math.max(0, Number(i.value || 0)), 0);
     const rawChance = (90 * totalInput) / target.value;
     const chance = Number.isFinite(rawChance) ? Math.min(85, Math.max(1, rawChance)) : 1;
-    const roll = Math.random() * 100;
-    const success = roll <= chance;
+    const roll = secureRandomFloat() * 100;
+    const success = roll < chance;
     const now = Date.now();
 
     db.prepare(`DELETE FROM inventory WHERE username = ? AND uid IN (${placeholders})`).run(
@@ -988,7 +1315,7 @@ export function claimBonusTx(username) {
     }
 
     const amounts = [2500, 5000, 10000, 15000, 25000, 50000];
-    const reward = amounts[Math.floor(Math.random() * amounts.length)];
+    const reward = amounts[crypto.randomInt(0, amounts.length)];
     const nextBalance = player.balance + reward;
 
     db.prepare("UPDATE players SET balance = ?, last_bonus_at = ? WHERE username = ?").run(
@@ -1511,6 +1838,7 @@ export function updatePlayerProfile(username, input = {}) {
 }
 
 seedIfEmpty();
+rebalanceSeedCasesV3();
 seedMemoriesIfEmpty();
 
 /* ==================== ENCRYPTED CHAT (AES-256-GCM) ==================== */
@@ -1585,25 +1913,43 @@ function resolveCanonicalUsername(rawUsername) {
   return player ? player.username : clean;
 }
 
+/** Check whether a player has admin role in local SQLite storage. */
+export function isLocalPlayerAdmin(username) {
+  const clean = String(username || "").trim();
+  if (!clean) return false;
+  const row = db
+    .prepare("SELECT role FROM players WHERE LOWER(username) = LOWER(?)")
+    .get(clean);
+  return row?.role === "admin";
+}
+
 function getPlayerBriefMap(usernames) {
   const unique = [...new Set(usernames.map((u) => String(u || "").trim()).filter(Boolean))];
   const map = new Map();
   if (!unique.length) return map;
 
-  const stmt = db.prepare(
-    "SELECT username, display_name, avatar_url, role FROM players WHERE LOWER(username) = LOWER(?)",
-  );
+  const lowerKeys = [...new Set(unique.map((u) => u.toLowerCase()))];
+  const placeholders = lowerKeys.map(() => "?").join(", ");
+  const rows = db
+    .prepare(
+      `SELECT username, display_name, avatar_url, role
+       FROM players
+       WHERE LOWER(username) IN (${placeholders})`,
+    )
+    .all(...lowerKeys);
+
+  for (const row of rows) {
+    map.set(row.username.toLowerCase(), {
+      username: row.username,
+      displayName: row.display_name || row.username,
+      avatarUrl: row.avatar_url || "",
+      role: row.role === "admin" ? "admin" : "user",
+    });
+  }
   for (const name of unique) {
-    const row = stmt.get(name);
-    if (row) {
-      map.set(name.toLowerCase(), {
-        username: row.username,
-        displayName: row.display_name || row.username,
-        avatarUrl: row.avatar_url || "",
-        role: row.role === "admin" ? "admin" : "user",
-      });
-    } else {
-      map.set(name.toLowerCase(), {
+    const key = name.toLowerCase();
+    if (!map.has(key)) {
+      map.set(key, {
         username: name,
         displayName: name,
         avatarUrl: "",
@@ -1640,9 +1986,7 @@ export function assertChatRoomAccess(roomId, username) {
   return { room, members };
 }
 
-function formatChatRoom(room, viewerUsername) {
-  const memberNames = getRoomMemberUsernames(room.id);
-  const briefMap = getPlayerBriefMap(memberNames);
+function buildFormattedChatRoom(room, memberNames, briefMap, lastRow, viewerUsername) {
   const members = memberNames.map(
     (m) =>
       briefMap.get(m.toLowerCase()) || {
@@ -1662,16 +2006,6 @@ function formatChatRoom(room, viewerUsername) {
       null;
     if (peer) displayName = peer.displayName || peer.username;
   }
-
-  const lastRow = db
-    .prepare(
-      `SELECT id, room_id, sender, payload_enc, iv, auth_tag, enc_alg, created_at
-       FROM chat_messages
-       WHERE room_id = ?
-       ORDER BY id DESC
-       LIMIT 1`,
-    )
-    .get(room.id);
 
   let lastMessage = null;
   if (lastRow) {
@@ -1713,6 +2047,21 @@ function formatChatRoom(room, viewerUsername) {
   };
 }
 
+function formatChatRoom(room, viewerUsername) {
+  const memberNames = getRoomMemberUsernames(room.id);
+  const briefMap = getPlayerBriefMap(memberNames);
+  const lastRow = db
+    .prepare(
+      `SELECT id, room_id, sender, payload_enc, iv, auth_tag, enc_alg, created_at
+       FROM chat_messages
+       WHERE room_id = ?
+       ORDER BY id DESC
+       LIMIT 1`,
+    )
+    .get(room.id);
+  return buildFormattedChatRoom(room, memberNames, briefMap, lastRow, viewerUsername);
+}
+
 export function listChatRoomsForUser(username) {
   const publicRooms = db
     .prepare("SELECT * FROM chat_rooms WHERE type = 'public' ORDER BY updated_at DESC")
@@ -1731,7 +2080,58 @@ export function listChatRoomsForUser(username) {
       .all(username);
   }
 
-  return [...publicRooms, ...privateRooms].map((r) => formatChatRoom(r, username));
+  const rooms = [...publicRooms, ...privateRooms];
+  if (!rooms.length) return [];
+
+  const roomIds = rooms.map((r) => r.id);
+  const placeholders = roomIds.map(() => "?").join(", ");
+
+  const memberRows = db
+    .prepare(
+      `SELECT room_id, username
+       FROM chat_room_members
+       WHERE room_id IN (${placeholders})
+       ORDER BY joined_at ASC`,
+    )
+    .all(...roomIds);
+
+  const membersByRoom = new Map();
+  const allMemberNames = [];
+  for (const row of memberRows) {
+    let list = membersByRoom.get(row.room_id);
+    if (!list) {
+      list = [];
+      membersByRoom.set(row.room_id, list);
+    }
+    list.push(row.username);
+    allMemberNames.push(row.username);
+  }
+
+  const lastRows = db
+    .prepare(
+      `SELECT m.id, m.room_id, m.sender, m.payload_enc, m.iv, m.auth_tag, m.enc_alg, m.created_at
+       FROM chat_messages m
+       INNER JOIN (
+         SELECT room_id, MAX(id) AS max_id
+         FROM chat_messages
+         WHERE room_id IN (${placeholders})
+         GROUP BY room_id
+       ) latest ON m.id = latest.max_id`,
+    )
+    .all(...roomIds);
+
+  const lastRowByRoom = new Map(lastRows.map((row) => [row.room_id, row]));
+  const briefMap = getPlayerBriefMap(allMemberNames);
+
+  return rooms.map((room) =>
+    buildFormattedChatRoom(
+      room,
+      membersByRoom.get(room.id) || [],
+      briefMap,
+      lastRowByRoom.get(room.id) || null,
+      username,
+    ),
+  );
 }
 
 export function getOrCreateDmRoom(username, rawTarget) {
@@ -1921,30 +2321,46 @@ function hydrateMessageRow(row, briefMap) {
   };
 }
 
-export function listChatMessages(roomId, username, { limit = 60, beforeId = null } = {}) {
+export function listChatMessages(
+  roomId,
+  username,
+  { limit = 60, beforeId = null, afterId = null } = {},
+) {
   const { room } = assertChatRoomAccess(roomId, username);
   const safeLimit = Math.min(100, Math.max(1, Number(limit) || 60));
 
-  const rows =
-    beforeId && Number.isFinite(Number(beforeId))
-      ? db
-          .prepare(
-            `SELECT * FROM chat_messages
-             WHERE room_id = ? AND id < ?
-             ORDER BY id DESC
-             LIMIT ?`,
-          )
-          .all(room.id, Number(beforeId), safeLimit)
-      : db
-          .prepare(
-            `SELECT * FROM chat_messages
-             WHERE room_id = ?
-             ORDER BY id DESC
-             LIMIT ?`,
-          )
-          .all(room.id, safeLimit);
+  let rows;
+  if (afterId && Number.isFinite(Number(afterId))) {
+    rows = db
+      .prepare(
+        `SELECT * FROM chat_messages
+         WHERE room_id = ? AND id > ?
+         ORDER BY id ASC
+         LIMIT ?`,
+      )
+      .all(room.id, Number(afterId), safeLimit);
+  } else if (beforeId && Number.isFinite(Number(beforeId))) {
+    rows = db
+      .prepare(
+        `SELECT * FROM chat_messages
+         WHERE room_id = ? AND id < ?
+         ORDER BY id DESC
+         LIMIT ?`,
+      )
+      .all(room.id, Number(beforeId), safeLimit);
+    rows.reverse();
+  } else {
+    rows = db
+      .prepare(
+        `SELECT * FROM chat_messages
+         WHERE room_id = ?
+         ORDER BY id DESC
+         LIMIT ?`,
+      )
+      .all(room.id, safeLimit);
+    rows.reverse();
+  }
 
-  rows.reverse();
   const briefMap = getPlayerBriefMap(rows.map((r) => r.sender));
   return rows.map((r) => hydrateMessageRow(r, briefMap));
 }
@@ -2059,8 +2475,15 @@ function formatEmoteRow(row) {
   };
 }
 
+let chatEmotesCache = null;
+
+function invalidateChatEmotesCache() {
+  chatEmotesCache = null;
+}
+
 export function listChatEmotes() {
-  return db
+  if (chatEmotesCache) return chatEmotesCache;
+  chatEmotesCache = db
     .prepare(
       `SELECT id, code, label, image_url, mime_type, created_by, created_at
        FROM chat_emotes
@@ -2068,6 +2491,7 @@ export function listChatEmotes() {
     )
     .all()
     .map(formatEmoteRow);
+  return chatEmotesCache;
 }
 
 export function createChatEmote(
@@ -2127,6 +2551,7 @@ export function createChatEmote(
   );
 
   const inserted = db.prepare("SELECT * FROM chat_emotes WHERE id = ?").get(id);
+  invalidateChatEmotesCache();
   return formatEmoteRow(inserted);
 }
 
@@ -2139,6 +2564,7 @@ export function deleteChatEmote(emoteId, actorUsername, isAdmin = false) {
     throw new ApiError(403, "FORBIDDEN", "Bạn chỉ có thể xóa emote do chính mình tạo.");
   }
   db.prepare("DELETE FROM chat_emotes WHERE id = ?").run(row.id);
+  invalidateChatEmotesCache();
   return {
     id: row.id,
     code: row.code,
@@ -2189,8 +2615,9 @@ export function parseMusicLink(rawUrl) {
     if (vid && /^[a-zA-Z0-9_-]{6,20}$/.test(vid)) {
       return {
         provider: "youtube",
+        videoId: vid,
         sourceUrl: cleanUrl,
-        embedUrl: `https://www.youtube.com/embed/${vid}?autoplay=1`,
+        embedUrl: `https://www.youtube.com/embed/${vid}?autoplay=1&enablejsapi=1`,
         thumbnailUrl: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
         defaultTitle: "YouTube Track",
       };
@@ -2198,6 +2625,7 @@ export function parseMusicLink(rawUrl) {
     if (listId && /^[a-zA-Z0-9_-]{10,60}$/.test(listId)) {
       return {
         provider: "youtube",
+        videoId: "",
         sourceUrl: cleanUrl,
         embedUrl: `https://www.youtube.com/embed/videoseries?list=${encodeURIComponent(listId)}&autoplay=1`,
         thumbnailUrl: "",
@@ -2215,6 +2643,7 @@ export function parseMusicLink(rawUrl) {
       const id = match[2];
       return {
         provider: "spotify",
+        videoId: "",
         sourceUrl: cleanUrl,
         embedUrl: `https://open.spotify.com/embed/${kind}/${id}?utm_source=generator&theme=0`,
         thumbnailUrl: "",
@@ -2226,8 +2655,9 @@ export function parseMusicLink(rawUrl) {
   if (host === "soundcloud.com" || host === "m.soundcloud.com" || host === "on.soundcloud.com") {
     return {
       provider: "soundcloud",
+      videoId: "",
       sourceUrl: cleanUrl,
-      embedUrl: `https://w.soundcloud.com/player/?url=${encodeURIComponent(cleanUrl)}&color=%23ff5500&auto_play=true&hide_related=false&show_comments=false&show_user=true&show_reposts=false&show_teaser=true&visual=true`,
+      embedUrl: `https://w.soundcloud.com/player/?url=${encodeURIComponent(cleanUrl)}&color=%23ff5500&auto_play=true&hide_related=false&show_comments=false&show_user=true&show_reposts=false&show_teaser=true&visual=false`,
       thumbnailUrl: "",
       defaultTitle: "SoundCloud Track",
     };
@@ -2236,6 +2666,7 @@ export function parseMusicLink(rawUrl) {
   if (host === "music.apple.com") {
     return {
       provider: "apple",
+      videoId: "",
       sourceUrl: cleanUrl,
       embedUrl: `https://embed.music.apple.com${parsed.pathname}${parsed.search}`,
       thumbnailUrl: "",
@@ -2247,6 +2678,7 @@ export function parseMusicLink(rawUrl) {
     const fname = decodeURIComponent(path.basename(parsed.pathname)) || "Audio Track";
     return {
       provider: "audio",
+      videoId: "",
       sourceUrl: cleanUrl,
       embedUrl: cleanUrl,
       thumbnailUrl: "",
@@ -2261,108 +2693,654 @@ export function parseMusicLink(rawUrl) {
   );
 }
 
-function formatMusicRow(row) {
+function extractYoutubeIdFromStrings(sourceUrl, embedUrl) {
+  const m1 = /\/embed\/([a-zA-Z0-9_-]{6,20})/.exec(String(embedUrl || ""));
+  if (m1 && m1[1] !== "videoseries") return m1[1];
+  const m2 = /(?:[?&]v=|youtu\.be\/|\/shorts\/|\/live\/)([a-zA-Z0-9_-]{6,20})/.exec(
+    String(sourceUrl || ""),
+  );
+  return m2 ? m2[1] : "";
+}
+
+function formatMusicRow(row, playlistIds = []) {
+  const videoId =
+    row.video_id ||
+    (row.provider === "youtube" ? extractYoutubeIdFromStrings(row.source_url, row.embed_url) : "");
   return {
     id: row.id,
     addedBy: row.added_by,
     title: row.title,
+    artist: row.artist || "",
     sourceUrl: row.source_url,
     embedUrl: row.embed_url,
     provider: row.provider,
+    videoId,
     thumbnailUrl: row.thumbnail_url || "",
     note: row.note || "",
+    playlistIds,
     createdAt: Number(row.created_at),
   };
 }
 
-function seedMusicIfEmpty() {
-  const row = db.prepare("SELECT COUNT(*) AS cnt FROM music_tracks").get();
-  if (row.cnt > 0) return;
-  const now = Date.now();
-  const seeds = [
-    {
-      id: "mus_seed_c418",
-      title: "C418 — Sweden (Minecraft Calm Chill)",
-      url: "https://www.youtube.com/watch?v=aBkTkxKDduc",
-      note: "Nhạc nền Minecraft thư giãn khi xây nhà & mở rương",
-    },
-    {
-      id: "mus_seed_lofi",
-      title: "Lofi Hip Hop Radio — Beats to Build/Relax",
-      url: "https://www.youtube.com/watch?v=jfKfPfyJRdk",
-      note: "Lofi radio trực tiếp cho anh em farm đêm",
-    },
-    {
-      id: "mus_seed_sc",
-      title: "SoundCloud — Chill Voxel Vibes",
-      url: "https://soundcloud.com/nocopyrightsounds/elektronomia-sky-high-ncs-release",
-      note: "NCS Sky High khuấy động không khí Battle",
-    },
-  ];
-  const stmt = db.prepare(
-    `INSERT INTO music_tracks (id, added_by, title, source_url, embed_url, provider, thumbnail_url, note, created_at)
-     VALUES (?, 'JellyVale', ?, ?, ?, ?, ?, ?, ?)`,
-  );
-  seeds.forEach((s, idx) => {
-    const p = parseMusicLink(s.url);
-    stmt.run(
-      s.id,
-      s.title,
-      p.sourceUrl,
-      p.embedUrl,
-      p.provider,
-      p.thumbnailUrl,
-      s.note,
-      now - (seeds.length - idx) * 60000,
-    );
-  });
+function getTrackPlaylistMap(username) {
+  const rows = db
+    .prepare(
+      `SELECT pi.playlist_id, pi.track_id
+       FROM music_playlist_items pi
+       JOIN music_playlists p ON p.id = pi.playlist_id
+       WHERE LOWER(p.owner) = LOWER(?)
+       ORDER BY pi.position ASC, pi.added_at ASC`,
+    )
+    .all(String(username || ""));
+  const byTrack = new Map();
+  for (const r of rows) {
+    if (!byTrack.has(r.track_id)) byTrack.set(r.track_id, []);
+    byTrack.get(r.track_id).push(r.playlist_id);
+  }
+  return byTrack;
 }
 
-seedMusicIfEmpty();
-
-export function listMusicTracks() {
-  return db
-    .prepare("SELECT * FROM music_tracks ORDER BY created_at DESC LIMIT 100")
-    .all()
-    .map(formatMusicRow);
+export function listMusicTracksForUser(username) {
+  const cleanUser = String(username || "").trim();
+  if (!cleanUser) return [];
+  const rows = db
+    .prepare("SELECT * FROM music_tracks WHERE LOWER(added_by) = LOWER(?) ORDER BY created_at DESC LIMIT 200")
+    .all(cleanUser);
+  const byTrack = getTrackPlaylistMap(cleanUser);
+  return rows.map((r) => formatMusicRow(r, byTrack.get(r.id) || []));
 }
 
-export function addMusicTrack(username, { url, title = "", note = "" } = {}) {
+export function listMusicPlaylistsForUser(username) {
+  const cleanUser = String(username || "").trim();
+  if (!cleanUser) return [];
+  const playlists = db
+    .prepare("SELECT * FROM music_playlists WHERE LOWER(owner) = LOWER(?) ORDER BY created_at ASC")
+    .all(cleanUser);
+  const items = db
+    .prepare(
+      `SELECT pi.playlist_id, pi.track_id
+       FROM music_playlist_items pi
+       JOIN music_playlists p ON p.id = pi.playlist_id
+       WHERE LOWER(p.owner) = LOWER(?)
+       ORDER BY pi.position ASC, pi.added_at ASC`,
+    )
+    .all(cleanUser);
+  const byPlaylist = new Map();
+  for (const row of items) {
+    if (!byPlaylist.has(row.playlist_id)) byPlaylist.set(row.playlist_id, []);
+    byPlaylist.get(row.playlist_id).push(row.track_id);
+  }
+  return playlists.map((p) => ({
+    id: p.id,
+    owner: p.owner,
+    name: p.name,
+    trackIds: byPlaylist.get(p.id) || [],
+    createdAt: Number(p.created_at),
+  }));
+}
+
+export function getMusicTrackForUser(trackId, username) {
+  const cleanId = String(trackId || "").trim();
+  const cleanUser = String(username || "").trim();
+  if (!cleanId || !cleanUser) return null;
+  const row = db
+    .prepare("SELECT * FROM music_tracks WHERE id = ? AND LOWER(added_by) = LOWER(?)")
+    .get(cleanId, cleanUser);
+  if (!row) return null;
+  const pls = db
+    .prepare(
+      `SELECT pi.playlist_id
+       FROM music_playlist_items pi
+       JOIN music_playlists p ON p.id = pi.playlist_id
+       WHERE pi.track_id = ? AND LOWER(p.owner) = LOWER(?)`,
+    )
+    .all(row.id, cleanUser)
+    .map((x) => x.playlist_id);
+  return formatMusicRow(row, pls);
+}
+
+export function addMusicTrack(
+  username,
+  { url, title = "", artist = "", thumbnailUrl = "", note = "", playlistId = "" } = {},
+) {
   const parsed = parseMusicLink(url);
   const cleanTitle = String(title || "").trim().slice(0, 120) || parsed.defaultTitle;
+  const cleanArtist = String(artist || "").trim().slice(0, 100);
+  const cleanThumb = String(thumbnailUrl || "").trim().slice(0, 500) || parsed.thumbnailUrl;
   const cleanNote = String(note || "").trim().slice(0, 200);
   const canonicalUser = resolveCanonicalUsername(username);
   const id = `mus_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
   const now = Date.now();
 
-  db.prepare(
-    `INSERT INTO music_tracks (id, added_by, title, source_url, embed_url, provider, thumbnail_url, note, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    id,
-    canonicalUser,
-    cleanTitle,
-    parsed.sourceUrl,
-    parsed.embedUrl,
-    parsed.provider,
-    parsed.thumbnailUrl,
-    cleanNote,
-    now,
-  );
+  return withTransaction(() => {
+    db.prepare(
+      `INSERT INTO music_tracks (id, added_by, title, artist, source_url, embed_url, provider, video_id, thumbnail_url, note, lyrics, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)`,
+    ).run(
+      id,
+      canonicalUser,
+      cleanTitle,
+      cleanArtist,
+      parsed.sourceUrl,
+      parsed.embedUrl,
+      parsed.provider,
+      parsed.videoId || "",
+      cleanThumb,
+      cleanNote,
+      now,
+    );
 
-  return formatMusicRow(db.prepare("SELECT * FROM music_tracks WHERE id = ?").get(id));
+    const plId = String(playlistId || "").trim();
+    if (plId) {
+      const playlist = db
+        .prepare("SELECT id FROM music_playlists WHERE id = ? AND LOWER(owner) = LOWER(?)")
+        .get(plId, canonicalUser);
+      if (playlist) {
+        const posRow = db
+          .prepare("SELECT COALESCE(MAX(position), -1) AS max_pos FROM music_playlist_items WHERE playlist_id = ?")
+          .get(plId);
+        db.prepare(
+          `INSERT OR IGNORE INTO music_playlist_items (playlist_id, track_id, position, added_at)
+           VALUES (?, ?, ?, ?)`,
+        ).run(plId, id, Number(posRow?.max_pos ?? -1) + 1, now);
+      }
+    }
+
+    return getMusicTrackForUser(id, canonicalUser);
+  });
 }
 
-export function deleteMusicTrack(trackId, actorUsername, isAdmin = false) {
+export function deleteMusicTrack(trackId, actorUsername) {
   const row = db
     .prepare("SELECT * FROM music_tracks WHERE id = ?")
     .get(String(trackId || "").trim());
   if (!row) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy bài nhạc.");
-  if (!isAdmin && row.added_by.toLowerCase() !== String(actorUsername || "").toLowerCase()) {
-    throw new ApiError(403, "FORBIDDEN", "Bạn chỉ có thể xóa bài nhạc do chính mình thêm.");
+  if (row.added_by.toLowerCase() !== String(actorUsername || "").trim().toLowerCase()) {
+    throw new ApiError(403, "FORBIDDEN", "Bạn chỉ có thể xóa bài nhạc trong không gian của mình.");
   }
   db.prepare("DELETE FROM music_tracks WHERE id = ?").run(row.id);
   return { id: row.id };
+}
+
+export function createMusicPlaylist(username, name) {
+  const cleanName = String(name || "").trim().slice(0, 60);
+  if (!cleanName) {
+    throw new ApiError(400, "VALIDATION_ERROR", "Tên playlist phải từ 1–60 ký tự.");
+  }
+  const canonicalUser = resolveCanonicalUsername(username);
+  const id = `pl_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+  const now = Date.now();
+  db.prepare("INSERT INTO music_playlists (id, owner, name, created_at) VALUES (?, ?, ?, ?)").run(
+    id,
+    canonicalUser,
+    cleanName,
+    now,
+  );
+  return {
+    id,
+    owner: canonicalUser,
+    name: cleanName,
+    trackIds: [],
+    createdAt: now,
+  };
+}
+
+export function deleteMusicPlaylist(playlistId, username) {
+  const row = db
+    .prepare("SELECT * FROM music_playlists WHERE id = ?")
+    .get(String(playlistId || "").trim());
+  if (!row) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy playlist.");
+  if (row.owner.toLowerCase() !== String(username || "").trim().toLowerCase()) {
+    throw new ApiError(403, "FORBIDDEN", "Bạn không sở hữu playlist này.");
+  }
+  db.prepare("DELETE FROM music_playlists WHERE id = ?").run(row.id);
+  return { id: row.id };
+}
+
+export function addTrackToPlaylist(playlistId, trackId, username) {
+  const cleanUser = String(username || "").trim();
+  const pl = db.prepare("SELECT * FROM music_playlists WHERE id = ?").get(String(playlistId || "").trim());
+  if (!pl) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy playlist.");
+  if (pl.owner.toLowerCase() !== cleanUser.toLowerCase()) {
+    throw new ApiError(403, "FORBIDDEN", "Bạn không sở hữu playlist này.");
+  }
+  const track = db.prepare("SELECT * FROM music_tracks WHERE id = ?").get(String(trackId || "").trim());
+  if (!track) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy bài nhạc.");
+  if (track.added_by.toLowerCase() !== cleanUser.toLowerCase()) {
+    throw new ApiError(403, "FORBIDDEN", "Bạn chỉ có thể thêm bài nhạc của chính mình.");
+  }
+  const posRow = db
+    .prepare("SELECT COALESCE(MAX(position), -1) AS max_pos FROM music_playlist_items WHERE playlist_id = ?")
+    .get(pl.id);
+  db.prepare(
+    `INSERT OR IGNORE INTO music_playlist_items (playlist_id, track_id, position, added_at)
+     VALUES (?, ?, ?, ?)`,
+  ).run(pl.id, track.id, Number(posRow?.max_pos ?? -1) + 1, Date.now());
+  return { playlistId: pl.id, trackId: track.id };
+}
+
+export function removeTrackFromPlaylist(playlistId, trackId, username) {
+  const cleanUser = String(username || "").trim();
+  const pl = db.prepare("SELECT * FROM music_playlists WHERE id = ?").get(String(playlistId || "").trim());
+  if (!pl) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy playlist.");
+  if (pl.owner.toLowerCase() !== cleanUser.toLowerCase()) {
+    throw new ApiError(403, "FORBIDDEN", "Bạn không sở hữu playlist này.");
+  }
+  db.prepare("DELETE FROM music_playlist_items WHERE playlist_id = ? AND track_id = ?").run(
+    pl.id,
+    String(trackId || "").trim(),
+  );
+  return { playlistId: pl.id, trackId: String(trackId || "").trim() };
+}
+
+/* ==================== SHARED MUSIC LISTENING ROOMS ==================== */
+
+function generateRoomInviteCode() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  for (let attempt = 0; attempt < 16; attempt++) {
+    let code = "";
+    for (let i = 0; i < 6; i++) {
+      code += alphabet[crypto.randomInt(0, alphabet.length)];
+    }
+    const dup = db.prepare("SELECT id FROM music_rooms WHERE invite_code = ?").get(code);
+    if (!dup) return code;
+  }
+  return crypto.randomBytes(3).toString("hex").toUpperCase();
+}
+
+function formatMusicRoomQueueRow(row) {
+  const videoId =
+    row.video_id ||
+    (row.provider === "youtube" ? extractYoutubeIdFromStrings(row.source_url, row.embed_url) : "");
+  return {
+    id: row.id,
+    roomId: row.room_id,
+    addedBy: row.added_by,
+    title: row.title,
+    artist: row.artist || "",
+    sourceUrl: row.source_url,
+    embedUrl: row.embed_url,
+    provider: row.provider,
+    videoId,
+    thumbnailUrl: row.thumbnail_url || "",
+    position: Number(row.position || 0),
+    createdAt: Number(row.created_at),
+  };
+}
+
+function formatMusicRoomRecord(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    inviteCode: row.invite_code,
+    host: row.host,
+    isPublic: Boolean(row.is_public),
+    currentTrackId: row.current_track_id || "",
+    isPlaying: Boolean(row.is_playing),
+    positionSec: Number(row.position_sec || 0),
+    updatedAt: Number(row.updated_at || 0),
+    createdAt: Number(row.created_at || 0),
+  };
+}
+
+function assertMusicRoomAccess(roomId, username) {
+  const cleanId = String(roomId || "").trim();
+  const cleanUser = String(username || "").trim();
+  const room = db.prepare("SELECT * FROM music_rooms WHERE id = ?").get(cleanId);
+  if (!room) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy phòng nghe nhạc.");
+  const membership = cleanUser
+    ? db
+        .prepare("SELECT 1 FROM music_room_members WHERE room_id = ? AND LOWER(username) = LOWER(?)")
+        .get(room.id, cleanUser)
+    : null;
+  if (!room.is_public && !membership) {
+    throw new ApiError(403, "FORBIDDEN", "Bạn chưa là thành viên của phòng riêng tư này.");
+  }
+  return { room, isMember: Boolean(membership) };
+}
+
+export function listMusicRoomsForUser(username) {
+  const cleanUser = String(username || "").trim();
+  if (!cleanUser) return [];
+  const rows = db
+    .prepare(
+      `SELECT r.*,
+        EXISTS(
+          SELECT 1 FROM music_room_members m
+          WHERE m.room_id = r.id AND LOWER(m.username) = LOWER(?)
+        ) AS is_member,
+        (SELECT COUNT(*) FROM music_room_members m WHERE m.room_id = r.id) AS member_count,
+        (SELECT COUNT(*) FROM music_room_queue q WHERE q.room_id = r.id) AS queue_count,
+        (SELECT q.title FROM music_room_queue q WHERE q.id = r.current_track_id LIMIT 1) AS current_track_title
+       FROM music_rooms r
+       WHERE r.is_public = 1
+          OR EXISTS(
+            SELECT 1 FROM music_room_members m
+            WHERE m.room_id = r.id AND LOWER(m.username) = LOWER(?)
+          )
+       ORDER BY r.updated_at DESC, r.created_at DESC
+       LIMIT 60`,
+    )
+    .all(cleanUser, cleanUser);
+
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    inviteCode: r.is_member || r.is_public ? r.invite_code : "",
+    host: r.host,
+    isPublic: Boolean(r.is_public),
+    isMember: Boolean(r.is_member),
+    memberCount: Number(r.member_count || 0),
+    queueCount: Number(r.queue_count || 0),
+    currentTrackTitle: r.current_track_title || "",
+    isPlaying: Boolean(r.is_playing),
+    createdAt: Number(r.created_at || 0),
+  }));
+}
+
+export function getMusicRoomDetail(roomId, username) {
+  const { room } = assertMusicRoomAccess(roomId, username);
+  const members = db
+    .prepare(
+      `SELECT username, joined_at AS joinedAt
+       FROM music_room_members
+       WHERE room_id = ?
+       ORDER BY joined_at ASC`,
+    )
+    .all(room.id)
+    .map((m) => ({ username: m.username, joinedAt: Number(m.joinedAt) }));
+  const queue = db
+    .prepare(
+      `SELECT * FROM music_room_queue
+       WHERE room_id = ?
+       ORDER BY position ASC, created_at ASC`,
+    )
+    .all(room.id)
+    .map(formatMusicRoomQueueRow);
+  return {
+    room: formatMusicRoomRecord(room),
+    members,
+    queue,
+    serverNow: Date.now(),
+  };
+}
+
+export function createMusicRoom(username, { name, isPublic = true } = {}) {
+  const cleanName = String(name || "").trim().slice(0, 60);
+  if (!cleanName) {
+    throw new ApiError(400, "VALIDATION_ERROR", "Tên phòng nghe nhạc phải từ 1–60 ký tự.");
+  }
+  const canonicalUser = resolveCanonicalUsername(username);
+  const id = `mrm_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+  const inviteCode = generateRoomInviteCode();
+  const now = Date.now();
+  const pubFlag = isPublic === false ? 0 : 1;
+
+  return withTransaction(() => {
+    db.prepare(
+      `INSERT INTO music_rooms (id, name, invite_code, host, is_public, current_track_id, is_playing, position_sec, updated_at, created_at)
+       VALUES (?, ?, ?, ?, ?, '', 0, 0, ?, ?)`,
+    ).run(id, cleanName, inviteCode, canonicalUser, pubFlag, now, now);
+
+    db.prepare(
+      `INSERT INTO music_room_members (room_id, username, joined_at)
+       VALUES (?, ?, ?)`,
+    ).run(id, canonicalUser, now);
+
+    return getMusicRoomDetail(id, canonicalUser);
+  });
+}
+
+export function joinMusicRoom(username, { roomId = "", inviteCode = "" } = {}) {
+  const canonicalUser = resolveCanonicalUsername(username);
+  const cleanCode = String(inviteCode || "").trim().toUpperCase();
+  const cleanId = String(roomId || "").trim();
+  let room = null;
+  if (cleanCode) {
+    room = db.prepare("SELECT * FROM music_rooms WHERE UPPER(invite_code) = ?").get(cleanCode);
+    if (!room) throw new ApiError(404, "NOT_FOUND", "Mã mời phòng không tồn tại.");
+  } else if (cleanId) {
+    const access = assertMusicRoomAccess(cleanId, canonicalUser);
+    room = access.room;
+  } else {
+    throw new ApiError(400, "VALIDATION_ERROR", "Vui lòng chọn phòng hoặc nhập mã mời.");
+  }
+
+  db.prepare(
+    `INSERT OR IGNORE INTO music_room_members (room_id, username, joined_at)
+     VALUES (?, ?, ?)`,
+  ).run(room.id, canonicalUser, Date.now());
+
+  return getMusicRoomDetail(room.id, canonicalUser);
+}
+
+export function inviteUserToMusicRoom(actorUsername, roomId, targetUsername) {
+  const { room, isMember } = assertMusicRoomAccess(roomId, actorUsername);
+  if (!isMember) {
+    throw new ApiError(403, "FORBIDDEN", "Bạn cần tham gia phòng trước khi mời người khác.");
+  }
+  const cleanTarget = String(targetUsername || "").trim();
+  if (!cleanTarget) {
+    throw new ApiError(400, "VALIDATION_ERROR", "Vui lòng nhập tên người chơi cần mời.");
+  }
+  const playerRow = db
+    .prepare("SELECT username FROM players WHERE LOWER(username) = LOWER(?)")
+    .get(cleanTarget);
+  if (!playerRow) {
+    throw new ApiError(404, "NOT_FOUND", `Không tìm thấy người chơi "${cleanTarget}".`);
+  }
+
+  db.prepare(
+    `INSERT OR IGNORE INTO music_room_members (room_id, username, joined_at)
+     VALUES (?, ?, ?)`,
+  ).run(room.id, playerRow.username, Date.now());
+
+  return getMusicRoomDetail(room.id, actorUsername);
+}
+
+export function leaveMusicRoom(username, roomId) {
+  const cleanId = String(roomId || "").trim();
+  const cleanUser = String(username || "").trim();
+  const room = db.prepare("SELECT * FROM music_rooms WHERE id = ?").get(cleanId);
+  if (!room) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy phòng nghe nhạc.");
+
+  return withTransaction(() => {
+    db.prepare(
+      "DELETE FROM music_room_members WHERE room_id = ? AND LOWER(username) = LOWER(?)",
+    ).run(room.id, cleanUser);
+
+    const remaining = db
+      .prepare("SELECT username FROM music_room_members WHERE room_id = ? ORDER BY joined_at ASC")
+      .all(room.id);
+
+    if (!remaining.length) {
+      db.prepare("DELETE FROM music_rooms WHERE id = ?").run(room.id);
+      return { deleted: true, roomId: room.id };
+    }
+
+    if (room.host.toLowerCase() === cleanUser.toLowerCase()) {
+      db.prepare("UPDATE music_rooms SET host = ?, updated_at = ? WHERE id = ?").run(
+        remaining[0].username,
+        Date.now(),
+        room.id,
+      );
+    }
+
+    return { deleted: false, roomId: room.id, detail: getMusicRoomDetail(room.id, remaining[0].username) };
+  });
+}
+
+export function deleteMusicRoom(username, roomId) {
+  const cleanId = String(roomId || "").trim();
+  const cleanUser = String(username || "").trim();
+  const room = db.prepare("SELECT * FROM music_rooms WHERE id = ?").get(cleanId);
+  if (!room) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy phòng nghe nhạc.");
+  if (room.host.toLowerCase() !== cleanUser.toLowerCase()) {
+    throw new ApiError(403, "FORBIDDEN", "Chỉ chủ phòng mới có quyền xóa phòng.");
+  }
+  db.prepare("DELETE FROM music_rooms WHERE id = ?").run(room.id);
+  return { deleted: true, roomId: room.id };
+}
+
+export function addTrackToMusicRoom(
+  username,
+  roomId,
+  { url, title = "", artist = "", thumbnailUrl = "" } = {},
+) {
+  const canonicalUser = resolveCanonicalUsername(username);
+  const { room, isMember } = assertMusicRoomAccess(roomId, canonicalUser);
+  if (!isMember) {
+    db.prepare(
+      "INSERT OR IGNORE INTO music_room_members (room_id, username, joined_at) VALUES (?, ?, ?)",
+    ).run(room.id, canonicalUser, Date.now());
+  }
+
+  const parsed = parseMusicLink(url);
+  const cleanTitle = String(title || "").trim().slice(0, 120) || parsed.defaultTitle;
+  const cleanArtist = String(artist || "").trim().slice(0, 100);
+  const cleanThumb = String(thumbnailUrl || "").trim().slice(0, 500) || parsed.thumbnailUrl;
+  const trackId = `mrq_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+  const now = Date.now();
+
+  return withTransaction(() => {
+    const posRow = db
+      .prepare("SELECT COALESCE(MAX(position), -1) AS max_pos FROM music_room_queue WHERE room_id = ?")
+      .get(room.id);
+    db.prepare(
+      `INSERT INTO music_room_queue (id, room_id, added_by, title, artist, source_url, embed_url, provider, video_id, thumbnail_url, position, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      trackId,
+      room.id,
+      canonicalUser,
+      cleanTitle,
+      cleanArtist,
+      parsed.sourceUrl,
+      parsed.embedUrl,
+      parsed.provider,
+      parsed.videoId || "",
+      cleanThumb,
+      Number(posRow?.max_pos ?? -1) + 1,
+      now,
+    );
+
+    if (!room.current_track_id) {
+      db.prepare(
+        "UPDATE music_rooms SET current_track_id = ?, is_playing = 1, position_sec = 0, updated_at = ? WHERE id = ?",
+      ).run(trackId, now, room.id);
+    } else {
+      db.prepare("UPDATE music_rooms SET updated_at = ? WHERE id = ?").run(now, room.id);
+    }
+
+    return getMusicRoomDetail(room.id, canonicalUser);
+  });
+}
+
+export function removeTrackFromMusicRoom(username, roomId, trackId) {
+  const cleanUser = String(username || "").trim();
+  const cleanTrackId = String(trackId || "").trim();
+  const { room, isMember } = assertMusicRoomAccess(roomId, cleanUser);
+  if (!isMember) {
+    throw new ApiError(403, "FORBIDDEN", "Bạn chưa là thành viên của phòng.");
+  }
+  const target = db
+    .prepare("SELECT * FROM music_room_queue WHERE id = ? AND room_id = ?")
+    .get(cleanTrackId, room.id);
+  if (!target) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy bài hát trong phòng.");
+  if (
+    room.host.toLowerCase() !== cleanUser.toLowerCase() &&
+    target.added_by.toLowerCase() !== cleanUser.toLowerCase()
+  ) {
+    throw new ApiError(403, "FORBIDDEN", "Chỉ chủ phòng hoặc người thêm bài mới được xóa.");
+  }
+
+  return withTransaction(() => {
+    const queueBefore = db
+      .prepare("SELECT id FROM music_room_queue WHERE room_id = ? ORDER BY position ASC, created_at ASC")
+      .all(room.id);
+    db.prepare("DELETE FROM music_room_queue WHERE id = ?").run(target.id);
+
+    const now = Date.now();
+    if (room.current_track_id === target.id) {
+      const remaining = queueBefore.filter((q) => q.id !== target.id);
+      if (remaining.length) {
+        const oldIdx = queueBefore.findIndex((q) => q.id === target.id);
+        const nextRow = remaining[oldIdx % remaining.length];
+        db.prepare(
+          "UPDATE music_rooms SET current_track_id = ?, is_playing = 1, position_sec = 0, updated_at = ? WHERE id = ?",
+        ).run(nextRow.id, now, room.id);
+      } else {
+        db.prepare(
+          "UPDATE music_rooms SET current_track_id = '', is_playing = 0, position_sec = 0, updated_at = ? WHERE id = ?",
+        ).run(now, room.id);
+      }
+    } else {
+      db.prepare("UPDATE music_rooms SET updated_at = ? WHERE id = ?").run(now, room.id);
+    }
+
+    return getMusicRoomDetail(room.id, cleanUser);
+  });
+}
+
+export function controlMusicRoomPlayback(username, roomId, { action, trackId = "", positionSec } = {}) {
+  const cleanUser = String(username || "").trim();
+  const { room, isMember } = assertMusicRoomAccess(roomId, cleanUser);
+  if (!isMember) {
+    db.prepare(
+      "INSERT OR IGNORE INTO music_room_members (room_id, username, joined_at) VALUES (?, ?, ?)",
+    ).run(room.id, resolveCanonicalUsername(cleanUser), Date.now());
+  }
+
+  const queue = db
+    .prepare("SELECT * FROM music_room_queue WHERE room_id = ? ORDER BY position ASC, created_at ASC")
+    .all(room.id);
+  const now = Date.now();
+  const elapsedLive = room.is_playing
+    ? Math.max(0, Number(room.position_sec || 0) + (now - Number(room.updated_at || now)) / 1000)
+    : Number(room.position_sec || 0);
+
+  let nextTrackId = room.current_track_id || (queue[0]?.id || "");
+  let nextPlaying = Boolean(room.is_playing);
+  let nextPos = elapsedLive;
+
+  if (action === "play") {
+    if (!nextTrackId && queue[0]) nextTrackId = queue[0].id;
+    if (!nextTrackId) throw new ApiError(400, "EMPTY_QUEUE", "Phòng chưa có bài hát nào.");
+    nextPlaying = true;
+    if (Number.isFinite(Number(positionSec))) nextPos = Math.max(0, Number(positionSec));
+  } else if (action === "pause") {
+    nextPlaying = false;
+    nextPos = Number.isFinite(Number(positionSec)) ? Math.max(0, Number(positionSec)) : elapsedLive;
+  } else if (action === "seek") {
+    nextPos = Math.max(0, Number(positionSec) || 0);
+  } else if (action === "select") {
+    const target = queue.find((q) => q.id === String(trackId || "").trim());
+    if (!target) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy bài hát trong hàng đợi.");
+    nextTrackId = target.id;
+    nextPlaying = true;
+    nextPos = 0;
+  } else if (action === "next" || action === "prev") {
+    if (!queue.length) throw new ApiError(400, "EMPTY_QUEUE", "Phòng chưa có bài hát nào.");
+    const idx = Math.max(
+      0,
+      queue.findIndex((q) => q.id === nextTrackId),
+    );
+    const delta = action === "next" ? 1 : -1;
+    const nextRow = queue[(idx + delta + queue.length) % queue.length];
+    nextTrackId = nextRow.id;
+    nextPlaying = true;
+    nextPos = 0;
+  } else {
+    throw new ApiError(400, "VALIDATION_ERROR", "Lệnh điều khiển phòng không hợp lệ.");
+  }
+
+  db.prepare(
+    `UPDATE music_rooms
+     SET current_track_id = ?, is_playing = ?, position_sec = ?, updated_at = ?
+     WHERE id = ?`,
+  ).run(nextTrackId, nextPlaying ? 1 : 0, nextPos, now, room.id);
+
+  return getMusicRoomDetail(room.id, cleanUser);
 }
 
 /* ==================== UTILITIES: BUILDER HIRING ==================== */

@@ -14,6 +14,7 @@ export function BattlesPage() {
     playerItem: CaseItemPoolEntry;
     botItem: CaseItemPoolEntry;
     won: boolean;
+    tieBreak?: boolean;
   } | null>(null);
 
   const botName = BOTS[botIndex % BOTS.length];
@@ -43,6 +44,7 @@ export function BattlesPage() {
         playerItem: res.playerItem,
         botItem: res.botItem,
         won: Boolean(res.won),
+        tieBreak: Boolean(res.tieBreak),
       });
     }
   };
@@ -70,7 +72,7 @@ export function BattlesPage() {
         </div>
 
         <p style={{ color: "hsl(var(--text-muted))", marginTop: 4 }}>
-          Đấu mở rương trực diện với bot <strong>{botName}</strong>. Tổng giá trị cao hơn mang toàn bộ vật phẩm về túi!
+          Đấu mở rương chế độ Khó với bot <strong>{botName}</strong> (Bot ưu thế 2 lượt mở, hòa chỉ 20% thắng — tỉ lệ thắng ~20–27%).
         </p>
 
         <div
@@ -211,6 +213,7 @@ export function BattlesPage() {
             role="status"
             style={{ marginTop: 16, textAlign: "center", fontWeight: 700 }}
           >
+            {result.tieBreak && <span style={{ display: "block", fontSize: "0.78rem", opacity: 0.85, marginBottom: 4 }}>⚖️ Hòa giá trị · Tung xu phụ 20% thắng</span>}
             {result.won
               ? `Chiến thắng! Bạn mang cả 2 vật phẩm về túi (tổng ${formatCoin(result.playerItem.value + result.botItem.value)} Coin).`
               : `${botName} thắng lượt này (${formatCoin(result.botItem.value)} vs ${formatCoin(result.playerItem.value)} Coin). Thử phục thù ngay!`}

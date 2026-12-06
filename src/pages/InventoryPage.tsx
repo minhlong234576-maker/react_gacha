@@ -24,6 +24,7 @@ export function InventoryPage() {
   const [withdrawingUid, setWithdrawingUid] = useState<string | null>(null);
   const [sellingAll, setSellingAll] = useState(false);
   const [notice, setNotice] = useState("");
+  const [errMsg, setErrMsg] = useState("");
 
   const totalValue = useMemo(
     () => inventory.reduce((sum, item) => sum + item.value, 0),
@@ -47,29 +48,36 @@ export function InventoryPage() {
   const handleSell = async (uid: string, name: string, value: number) => {
     setSellingUid(uid);
     setNotice("");
+    setErrMsg("");
     setTimeout(async () => {
-      await sellInventoryItem(uid);
+      const res = await sellInventoryItem(uid);
       setSellingUid(null);
-      setNotice(`Đã bán "${name}" nhận +${formatCoin(value)} Coin.`);
+      if (res?.error) setErrMsg(res.error);
+      else setNotice(`Đã bán "${name}" nhận +${formatCoin(value)} Coin.`);
     }, 240);
   };
 
   const handleSellAll = async () => {
     if (!inventory.length || sellingAll) return;
+    if (!window.confirm(`Bán toàn bộ ${inventory.length} vật phẩm lấy ${formatCoin(totalValue)} Coin?`)) {
+      return;
+    }
     setSellingAll(true);
     setNotice("");
+    setErrMsg("");
     const res = await sellAllInventory();
     setSellingAll(false);
-    if (res.error) setNotice(res.error);
+    if (res.error) setErrMsg(res.error);
     else setNotice(`Đã bán toàn bộ túi đồ, nhận +${formatCoin(res.totalSold || 0)} Coin!`);
   };
 
   const handleWithdraw = async (uid: string, name: string) => {
     setWithdrawingUid(uid);
     setNotice("");
+    setErrMsg("");
     const res = await withdrawInventoryItem(uid);
     setWithdrawingUid(null);
-    if (res.error) setNotice(res.error);
+    if (res.error) setErrMsg(res.error);
     else setNotice(`Đã gửi lệnh rút "${name}" (nexo give) thẳng vào server Minecraft!`);
   };
 
@@ -106,6 +114,11 @@ export function InventoryPage() {
         </div>
       </div>
 
+      {errMsg && (
+        <div className="alert alert-error" role="alert" style={{ marginBottom: 14 }}>
+          {errMsg}
+        </div>
+      )}
       {notice && (
         <div className="alert alert-info" role="status" style={{ marginBottom: 14 }}>
           {notice}

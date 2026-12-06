@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useMemo, useRef } from "react";
+import { Suspense, memo, useEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Float, OrbitControls, Sparkles, useGLTF } from "@react-three/drei";
 import * as THREE from "three";
@@ -17,8 +17,6 @@ const CHEST_GLB_PATHS: Record<ChestThemeVariant, string> = {
   ocean: "/static/models/chest-ocean.glb",
   candy: "/static/models/chest-candy.glb",
 };
-
-Object.values(CHEST_GLB_PATHS).forEach((p) => useGLTF.preload(p));
 
 /**
  * Studio IBL environment baked via PMREMGenerator so Blender PBR metallic & coat
@@ -309,7 +307,7 @@ interface VoxelChestSceneProps {
   className?: string;
 }
 
-export function VoxelChestScene({
+export const VoxelChestScene = memo(function VoxelChestScene({
   variant = "royal",
   accentColor = "#f59e0b",
   rewardColor,
@@ -319,8 +317,36 @@ export function VoxelChestScene({
   height = 340,
   className = "",
 }: VoxelChestSceneProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [inViewport, setInViewport] = useState(true);
+  const [tabVisible, setTabVisible] = useState(() =>
+    typeof document === "undefined" ? true : !document.hidden,
+  );
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]) setInViewport(entries[0].isIntersecting);
+      },
+      { rootMargin: "120px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const onVis = () => setTabVisible(!document.hidden);
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
+
+  const isActive = inViewport && tabVisible;
+
   return (
     <div
+      ref={containerRef}
       className={className}
       style={{
         width: "100%",
@@ -331,7 +357,8 @@ export function VoxelChestScene({
       aria-label="Mô hình rương 3D Blender JellyVale — kéo để xoay 360 độ"
     >
       <Canvas
-        dpr={[1, 2]}
+        frameloop={isActive ? "always" : "never"}
+        dpr={[1, 1.5]}
         camera={{ position: [0.35, 1.05, 3.65], fov: 37 }}
         gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
       >
@@ -375,4 +402,4 @@ export function VoxelChestScene({
       </Canvas>
     </div>
   );
-}
+});

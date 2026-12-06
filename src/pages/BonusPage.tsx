@@ -57,7 +57,8 @@ export function BonusPage() {
         </p>
         <h1 style={{ marginTop: 6, marginBottom: 4 }}>Bonus hàng ngày</h1>
         <p style={{ color: "hsl(var(--text-muted))", marginTop: 0 }}>
-          Kích hoạt tinh thể năng lượng miễn phí mỗi 24 giờ — Coin cộng thẳng vào ví web.
+          Kích hoạt tinh thể năng lượng miễn phí mỗi 24 giờ — nhận ngẫu nhiên 1 trong 6 mốc:{" "}
+          <strong>2.500 · 5.000 · 10.000 · 15.000 · 25.000 · 50.000 Coin</strong> (đồng xác suất 1/6).
         </p>
 
         <div

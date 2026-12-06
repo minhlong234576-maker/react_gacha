@@ -10,6 +10,7 @@
   /* JELLYVALE TƯƠI SÁNG (LIGHT THEME - MẶC ĐỊNH) */
   --surface-base: 220 38% 97%;       /* Nền sáng tinh tươm, tươi tắn dịu mắt */
   --surface-raised: 0 0% 100%;       /* Thẻ / Panel trắng tinh sạch sẽ */
+  --surface-elevated: 0 0% 100%;     /* Card nổi đồng nhất */
   --surface-overlay: 220 28% 93%;    /* Nền phụ, input, badge */
   --surface-hover: 220 30% 89%;      /* Hover nền phụ */
   --border-subtle: 220 22% 88%;      /* Viền mảnh thanh thoát */
@@ -50,6 +51,7 @@ html.dark {
   /* NIGHT / DARK FANTASY MODE */
   --surface-base: 224 25% 10%;
   --surface-raised: 224 24% 14%;
+  --surface-elevated: 224 24% 14%;
   --surface-overlay: 224 22% 19%;
   --surface-hover: 224 22% 24%;
   --border-subtle: 224 20% 22%;

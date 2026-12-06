@@ -337,6 +337,24 @@
   flex-direction: row-reverse;
 }
 
+.chat-msg.is-sending {
+  opacity: 0.72;
+}
+
+.chat-msg.is-failed .chat-msg-bubble {
+  border-color: hsl(0 78% 58% / 0.65);
+}
+
+.chat-msg-status {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: hsl(var(--text-muted));
+}
+
+.chat-msg-status.is-error {
+  color: hsl(0 82% 68%);
+}
+
 .chat-msg-avatar {
   width: 34px;
   height: 34px;

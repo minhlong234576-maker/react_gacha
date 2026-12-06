@@ -50,7 +50,10 @@ export function SiteHeader() {
     location.pathname === "/upgrade" ||
     location.pathname === "/bonus" ||
     location.pathname === "/inventory";
-  const isUtilActive = location.pathname === "/music" || location.pathname === "/builders";
+  const isUtilActive =
+    location.pathname === "/music" ||
+    location.pathname === "/builders" ||
+    location.pathname === "/memories";
 
   return (
     <header className="site-header">
@@ -170,15 +173,16 @@ export function SiteHeader() {
                   🏗️ Thuê xây nhà
                 </Link>
               </li>
+              <li>
+                <Link
+                  className={`nav-link ${location.pathname === "/memories" ? "on" : ""}`}
+                  to="/memories"
+                >
+                  📸 Kỷ niệm
+                </Link>
+              </li>
             </ul>
           </div>
-
-          <Link
-            className={`nav-link ${location.pathname === "/memories" ? "on" : ""}`}
-            to="/memories"
-          >
-            Kỷ niệm
-          </Link>
 
           <Link
             className={`nav-link ${location.pathname.startsWith("/chat") ? "on" : ""}`}
