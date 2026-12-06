@@ -66,9 +66,12 @@ import {
   removeTrackFromPlaylist,
   sellAllInventoryTx,
   sellInventoryTx,
+  setAllCasesRtpTx,
+  setCaseRtpTx,
   spinRouletteTx,
   syncPlayerFromRemote,
   toggleMemoryLike,
+  updateCaseItemTx,
   updateCasePriceTx,
   updatePlayerProfile,
   upgradeItemsTx,
@@ -81,7 +84,7 @@ import {
   fetchNexoCatalog,
   fetchPlayerBalance,
   getAdminDirectorySummary,
-  giveNexoItemInGame,
+  giveItemInGame,
   hasPendingEconomySync,
   isBalanceFresh,
   markBalanceSynced,
@@ -854,7 +857,7 @@ function serveFrontendDist(req, res, pathname) {
   const relFromDist = path.relative(DIST_DIR, targetPath).replace(/\\/g, "/");
   let cacheControl = "public, max-age=3600";
   if (relFromDist === "index.html") {
-    cacheControl = "no-cache";
+    cacheControl = "no-store, no-cache, must-revalidate";
   } else if (relFromDist.startsWith("assets/")) {
     cacheControl = "public, max-age=31536000, immutable";
   } else if (relFromDist.startsWith("static/")) {
@@ -1402,9 +1405,9 @@ const server = http.createServer(async (req, res) => {
       const state = getPlayerState(username);
       const item = state.inventory.find((i) => i.uid === body.uid);
       if (!item) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy vật phẩm trong túi.");
-      await giveNexoItemInGame(username, item.item_id);
+      const given = await giveItemInGame(username, item.item_id);
       const next = withdrawInventoryTx(username, body.uid);
-      return sendJson(res, 200, next);
+      return sendJson(res, 200, { giveMethod: given.method, ...next });
     }
 
     if (req.method === "POST" && p === "/api/roulette/spin") {
@@ -1925,6 +1928,45 @@ const server = http.createServer(async (req, res) => {
         `${body.item_id} (${body.name}, ${body.value} Coin, ${body.chance}%)`,
       );
       return sendJson(res, 200, { cases, auditLogs: getAdminAuditLogs() });
+    }
+
+    if (req.method === "POST" && p === "/api/admin/cases/items/update") {
+      const admin = await requireAdminSession(req);
+      const body = await readJsonBody(req);
+      const cases = updateCaseItemTx(body.caseId, body.item_id, body);
+      logAdminAction(
+        admin.username,
+        "UPDATE_CASE_ITEM",
+        String(body.caseId || ""),
+        `${body.item_id} (${body.value} Coin, ${body.chance}%)`,
+      );
+      return sendJson(res, 200, { cases, auditLogs: getAdminAuditLogs() });
+    }
+
+    if (req.method === "POST" && p === "/api/admin/cases/rtp") {
+      const admin = await requireAdminSession(req);
+      const body = await readJsonBody(req);
+      const cases = setCaseRtpTx(body.caseId, body.targetRtp, body.mode);
+      logAdminAction(
+        admin.username,
+        "UPDATE_CASE_RTP",
+        String(body.caseId || ""),
+        `targetRtp=${body.targetRtp}% (${body.mode || "rebalance_chances"})`,
+      );
+      return sendJson(res, 200, { cases, auditLogs: getAdminAuditLogs() });
+    }
+
+    if (req.method === "POST" && p === "/api/admin/cases/rtp-all") {
+      const admin = await requireAdminSession(req);
+      const body = await readJsonBody(req);
+      const result = setAllCasesRtpTx(body.targetRtp, body.mode);
+      logAdminAction(
+        admin.username,
+        "UPDATE_ALL_CASES_RTP",
+        "ALL",
+        `targetRtp=${body.targetRtp}% (${body.mode || "rebalance_chances"}) -> ${result.updatedCount}/${result.totalCases}`,
+      );
+      return sendJson(res, 200, { ...result, auditLogs: getAdminAuditLogs() });
     }
 
     if (req.method === "POST" && p === "/api/admin/cases/items/remove") {

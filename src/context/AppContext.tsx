@@ -73,7 +73,7 @@ interface AppContextValue {
   }>;
   sellInventoryItem: (uid: string) => Promise<{ error?: string }>;
   sellAllInventory: () => Promise<{ totalSold?: number; error?: string }>;
-  withdrawInventoryItem: (uid: string) => Promise<{ error?: string }>;
+  withdrawInventoryItem: (uid: string) => Promise<{ giveMethod?: string; error?: string }>;
   spinRoulette: (
     side: "village" | "steve" | "pillager",
     bet: number,
@@ -359,7 +359,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     async (uid: string) => {
       if (!user) return { error: "Bạn cần đăng nhập." };
       try {
-        const res = await apiJson<{ user: UserState; inventory: InventoryItem[] }>(
+        const res = await apiJson<{
+          user: UserState;
+          inventory: InventoryItem[];
+          giveMethod?: string;
+        }>(
           "/api/inventory/withdraw",
           {
             method: "POST",
@@ -368,7 +372,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         );
         persistUser(res.user);
         persistInventory(res.inventory);
-        return {};
+        return { giveMethod: res.giveMethod };
       } catch (err) {
         return { error: err instanceof Error ? err.message : "Không thể rút vật phẩm." };
       }

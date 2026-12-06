@@ -410,9 +410,9 @@ export function BuildersPage() {
         <div className="utl-hero-head">
           <div>
             <p className="eyebrow" style={{ marginBottom: 6 }}>
-              <i /> Tiện ích JellyVale · Thuê Builder &amp; Trả Thưởng Coin
+              <i /> Tiện ích JellyVale · Build Kiến Trúc &amp; Trả Thưởng Coin
             </p>
-            <h1>🏗️ Thuê Người Xây Nhà Theo Bản Thiết Kế</h1>
+            <h1>🏗️ Build Kiến Trúc Theo Bản Thiết Kế</h1>
             <p style={{ color: "hsl(var(--text-muted))", margin: "8px 0 0", maxWidth: "64ch" }}>
               Đăng ảnh bản thiết kế nhà và mức thù lao Coin. Người chơi khác có thể{" "}
               <strong>apply nhận xây</strong> (1 hoặc nhiều thợ). Khi hoàn thành công trình, người

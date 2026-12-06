@@ -504,7 +504,7 @@ export function MusicPage() {
             </p>
           </div>
           <Link className="cf-btn-ghost" to="/builders">
-            🏗️ Sang mục Thuê xây nhà →
+            🏗️ Sang mục Build kiến trúc →
           </Link>
         </div>
 

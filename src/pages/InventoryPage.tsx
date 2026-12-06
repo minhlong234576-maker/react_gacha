@@ -71,14 +71,17 @@ export function InventoryPage() {
     else setNotice(`Đã bán toàn bộ túi đồ, nhận +${formatCoin(res.totalSold || 0)} Coin!`);
   };
 
-  const handleWithdraw = async (uid: string, name: string) => {
+  const handleWithdraw = async (uid: string, name: string, itemId: string) => {
     setWithdrawingUid(uid);
     setNotice("");
     setErrMsg("");
     const res = await withdrawInventoryItem(uid);
     setWithdrawingUid(null);
     if (res.error) setErrMsg(res.error);
-    else setNotice(`Đã gửi lệnh rút "${name}" (nexo give) thẳng vào server Minecraft!`);
+    else {
+      const method = res.giveMethod || (itemId.startsWith("minecraft:") ? "minecraft:give" : "nexo give");
+      setNotice(`Đã gửi lệnh rút "${name}" (${method}) thẳng vào server Minecraft!`);
+    }
   };
 
   return (
@@ -100,7 +103,8 @@ export function InventoryPage() {
           <h1 style={{ margin: "4px 0" }}>Túi đồ ({inventory.length} món)</h1>
           <p className="meta" style={{ margin: 0 }}>
             Tổng giá trị: <strong className="text-accent">{formatCoin(totalValue)} Coin</strong> ·
-            Bán lấy Coin, nâng cấp 2→1 hoặc rút vào game bằng <code>nexo give</code>.
+            Bán lấy Coin, nâng cấp 2→1 hoặc rút vào game bằng <code>nexo give</code> /{" "}
+            <code>minecraft:give</code>.
           </p>
         </div>
 
@@ -251,7 +255,7 @@ export function InventoryPage() {
                         type="button"
                         className={`cf-btn-ghost withdraw-one ${isWithdrawing ? "is-withdrawing" : ""}`}
                         disabled={isSelling || isWithdrawing}
-                        onClick={() => handleWithdraw(item.uid, item.name)}
+                        onClick={() => handleWithdraw(item.uid, item.name, item.item_id)}
                       >
                         {isWithdrawing ? "Đang rút..." : "Rút game"}
                       </button>

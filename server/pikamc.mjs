@@ -225,14 +225,25 @@ export function queueEconomyDelta(rawUsername, rawDelta) {
   });
 }
 
-export async function giveNexoItemInGame(rawUsername, rawItemId) {
+export async function giveItemInGame(rawUsername, rawItemId) {
   const username = validateUsername(rawUsername);
   const itemId = String(rawItemId || "").trim();
+  if (/^minecraft:/i.test(itemId)) {
+    const vanillaSlug = itemId.slice("minecraft:".length).trim().toLowerCase();
+    if (!/^[a-z0-9_]{1,64}$/.test(vanillaSlug)) {
+      throw new Error("Mã vật phẩm Minecraft mặc định không hợp lệ.");
+    }
+    await sendServerCommand(`minecraft:give ${username} minecraft:${vanillaSlug} 1`);
+    return { method: "minecraft:give", itemId: `minecraft:${vanillaSlug}` };
+  }
   if (!ITEM_ID_RE.test(itemId)) {
     throw new Error("Mã vật phẩm Nexo không hợp lệ.");
   }
   await sendServerCommand(`nexo give ${username} ${itemId}`);
+  return { method: "nexo give", itemId };
 }
+
+export const giveNexoItemInGame = giveItemInGame;
 
 async function refreshLiveServerStats() {
   if (statsInFlight) return statsInFlight;

@@ -712,16 +712,34 @@ const RARITY_COLOR_MAP = {
   covert: "#eb4b4b",
 };
 
-export function addItemToCaseTx(caseId, input) {
-  const itemId = String(input?.item_id || "").trim();
-  const name = String(input?.name || "").trim();
-  const rarity = String(input?.rarity || "consumer").trim().toLowerCase();
+function normalizeCaseItemInput(input, { defaultRarity = "consumer", fallbackNameToId = false } = {}) {
+  const rawId = String(input?.item_id || "").trim();
+  const source = String(input?.source || "").trim().toLowerCase();
+  const isVanilla = source === "minecraft" || /^minecraft:/i.test(rawId);
+
+  let itemId = "";
+  if (isVanilla) {
+    const vanillaSlug = rawId.replace(/^minecraft:/i, "").trim().toLowerCase();
+    if (!/^[a-z0-9_]{1,50}$/.test(vanillaSlug)) {
+      throw new ApiError(
+        400,
+        "VALIDATION_ERROR",
+        "Mã vật phẩm Minecraft mặc định chỉ gồm chữ thường, số và dấu gạch dưới (vd: diamond_sword).",
+      );
+    }
+    itemId = `minecraft:${vanillaSlug}`;
+  } else {
+    if (!/^[a-zA-Z0-9_:-]{1,64}$/.test(rawId)) {
+      throw new ApiError(400, "VALIDATION_ERROR", "Mã vật phẩm (item_id) không hợp lệ.");
+    }
+    itemId = rawId;
+  }
+
+  const name = String(input?.name || (fallbackNameToId ? itemId : "")).trim();
+  const rarity = String(input?.rarity || defaultRarity).trim().toLowerCase();
   const value = Math.floor(Number(input?.value));
   const chance = Number(input?.chance);
 
-  if (!/^[a-zA-Z0-9_:-]{1,64}$/.test(itemId)) {
-    throw new ApiError(400, "VALIDATION_ERROR", "Mã vật phẩm (item_id) không hợp lệ.");
-  }
   if (!name) {
     throw new ApiError(400, "VALIDATION_ERROR", "Tên vật phẩm không được trống.");
   }
@@ -735,21 +753,34 @@ export function addItemToCaseTx(caseId, input) {
     throw new ApiError(400, "VALIDATION_ERROR", "Tỉ lệ rơi phải nằm trong khoảng (0, 100].");
   }
 
+  return {
+    item_id: itemId,
+    name,
+    rarity,
+    color: RARITY_COLOR_MAP[rarity],
+    value,
+    chance,
+  };
+}
+
+export function addItemToCaseTx(caseId, input) {
+  const item = normalizeCaseItemInput(input);
+
   return withTransaction(() => {
     const chest = db.prepare("SELECT id FROM cases WHERE id = ?").get(caseId);
     if (!chest) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy rương.");
 
     const dup = db
       .prepare("SELECT id FROM case_items WHERE case_id = ? AND item_id = ?")
-      .get(caseId, itemId);
+      .get(caseId, item.item_id);
     if (dup) {
-      throw new ApiError(409, "DUPLICATE_ITEM", `Vật phẩm "${itemId}" đã tồn tại trong rương này.`);
+      throw new ApiError(409, "DUPLICATE_ITEM", `Vật phẩm "${item.item_id}" đã tồn tại trong rương này.`);
     }
 
     db.prepare(
       `INSERT INTO case_items (case_id, item_id, name, rarity, color, value, chance, image)
        VALUES (?, ?, ?, ?, ?, ?, ?, '/static/items/_placeholder.svg')`,
-    ).run(caseId, itemId, name, rarity, RARITY_COLOR_MAP[rarity], value, chance);
+    ).run(caseId, item.item_id, item.name, item.rarity, item.color, item.value, item.chance);
 
     db.prepare(
       "UPDATE cases SET item_count = (SELECT COUNT(*) FROM case_items WHERE case_id = ?) WHERE id = ?",
@@ -757,6 +788,226 @@ export function addItemToCaseTx(caseId, input) {
 
     invalidateCasesCache();
     return getCases();
+  });
+}
+
+export function updateCaseItemTx(caseId, itemId, input) {
+  const cleanItemId = String(itemId || "").trim();
+  if (!cleanItemId) {
+    throw new ApiError(400, "VALIDATION_ERROR", "Thiếu mã vật phẩm cần sửa.");
+  }
+
+  return withTransaction(() => {
+    const existing = db
+      .prepare("SELECT * FROM case_items WHERE case_id = ? AND item_id = ?")
+      .get(caseId, cleanItemId);
+    if (!existing) {
+      throw new ApiError(404, "NOT_FOUND", "Không tìm thấy vật phẩm trong rương.");
+    }
+
+    const nextName = String(input?.name ?? existing.name).trim();
+    const nextRarity = String(input?.rarity ?? existing.rarity).trim().toLowerCase();
+    const nextValue = Math.floor(Number(input?.value ?? existing.value));
+    const nextChance = Number(input?.chance ?? existing.chance);
+
+    if (!nextName) {
+      throw new ApiError(400, "VALIDATION_ERROR", "Tên vật phẩm không được trống.");
+    }
+    if (!Object.hasOwn(RARITY_COLOR_MAP, nextRarity)) {
+      throw new ApiError(400, "VALIDATION_ERROR", "Độ hiếm không hợp lệ.");
+    }
+    if (!Number.isFinite(nextValue) || nextValue < 0) {
+      throw new ApiError(400, "VALIDATION_ERROR", "Giá trị Coin không hợp lệ.");
+    }
+    if (!Number.isFinite(nextChance) || nextChance <= 0 || nextChance > 100) {
+      throw new ApiError(400, "VALIDATION_ERROR", "Tỉ lệ rơi phải nằm trong khoảng (0, 100].");
+    }
+
+    db.prepare(
+      `UPDATE case_items
+       SET name = ?, rarity = ?, color = ?, value = ?, chance = ?
+       WHERE id = ?`,
+    ).run(nextName, nextRarity, RARITY_COLOR_MAP[nextRarity], nextValue, nextChance, existing.id);
+
+    invalidateCasesCache();
+    return getCases();
+  });
+}
+
+function solveCaseRtpUpdates(chest, items, targetRtpPercent, mode = "rebalance_chances") {
+  const price = Number(chest?.price || 0);
+  if (!Number.isFinite(price) || price <= 0) {
+    throw new ApiError(400, "VALIDATION_ERROR", `Rương "${chest?.name || ""}" có giá bằng 0, không tính được RTP.`);
+  }
+  if (!items.length) {
+    throw new ApiError(400, "EMPTY_POOL", "Rương chưa có vật phẩm.");
+  }
+
+  const values = items.map((it) => Math.max(0, Number(it.value || 0)));
+  const minV = Math.min(...values);
+  const maxV = Math.max(...values);
+  const minRtp = (minV / price) * 100;
+  const maxRtp = (maxV / price) * 100;
+
+  if (mode === "scale_values") {
+    const totalChance = items.reduce((s, it) => s + Math.max(0, Number(it.chance || 0)), 0);
+    if (totalChance <= 0) {
+      throw new ApiError(400, "VALIDATION_ERROR", "Tổng tỉ lệ vật phẩm bằng 0.");
+    }
+    const currentEv = items.reduce(
+      (s, it) => s + Math.max(0, Number(it.value || 0)) * (Math.max(0, Number(it.chance || 0)) / totalChance),
+      0,
+    );
+    if (currentEv <= 0) {
+      throw new ApiError(400, "VALIDATION_ERROR", "Giá trị kỳ vọng hiện tại bằng 0, không thể scale.");
+    }
+    const targetEv = price * (targetRtpPercent / 100);
+    const factor = targetEv / currentEv;
+    return items.map((it) => ({
+      id: it.id,
+      value: Math.max(1, Math.round(Math.max(1, Number(it.value || 1)) * factor)),
+      chance: Number(it.chance),
+    }));
+  }
+
+  if (targetRtpPercent < minRtp - 0.1 || targetRtpPercent > maxRtp + 0.1) {
+    throw new ApiError(
+      400,
+      "RTP_OUT_OF_RANGE",
+      `Giữ nguyên giá Coin từng món thì RTP rương "${chest.name}" chỉ đạt ${minRtp.toFixed(1)}% – ${maxRtp.toFixed(1)}%. Hãy chọn trong khoảng này hoặc đổi sang chế độ cân lại giá trị Coin.`,
+    );
+  }
+
+  if (maxV === minV) {
+    const total = items.reduce((s, it) => s + Math.max(0.01, Number(it.chance || 1)), 0);
+    const normalized = items.map((it) =>
+      Math.max(0.01, Math.round(((Math.max(0.01, Number(it.chance || 1)) / total) * 100) * 1000) / 1000),
+    );
+    return items.map((it, idx) => ({ id: it.id, value: Number(it.value), chance: normalized[idx] }));
+  }
+
+  const targetEv = Math.min(maxV, Math.max(minV, price * (targetRtpPercent / 100)));
+  const meanV = values.reduce((s, v) => s + v, 0) / values.length;
+  const spanV = Math.max(1, maxV - minV);
+  const z = values.map((v) => (v - meanV) / spanV);
+  const w0 = items.map((it) => Math.max(0.05, Number(it.chance || 1)));
+
+  const evalBeta = (beta) => {
+    const exps = z.map((zi) => beta * zi);
+    const maxExp = Math.max(...exps);
+    const rawW = w0.map((w, idx) => w * Math.exp(exps[idx] - maxExp));
+    const sumW = rawW.reduce((s, x) => s + x, 0) || 1;
+    const probs = rawW.map((w) => w / sumW);
+    const ev = probs.reduce((s, p, idx) => s + values[idx] * p, 0);
+    return { probs, ev };
+  };
+
+  let lo = -250;
+  let hi = 250;
+  for (let iter = 0; iter < 90; iter += 1) {
+    const mid = (lo + hi) * 0.5;
+    const { ev } = evalBeta(mid);
+    if (Math.abs(ev - targetEv) < 1e-4) {
+      lo = hi = mid;
+      break;
+    }
+    if (ev < targetEv) lo = mid;
+    else hi = mid;
+  }
+
+  const { probs } = evalBeta((lo + hi) * 0.5);
+  const rounded = probs.map((p) => {
+    const pct = p * 100;
+    if (pct >= 1) return Math.round(pct * 100) / 100;
+    if (pct >= 0.01) return Math.round(pct * 1000) / 1000;
+    return Math.max(0.001, Math.round(pct * 10000) / 10000);
+  });
+
+  // Adjust the largest-weight item so rounded chances sum cleanly to 100%.
+  let maxIdx = 0;
+  for (let i = 1; i < rounded.length; i += 1) {
+    if (rounded[i] > rounded[maxIdx]) maxIdx = i;
+  }
+  const otherSum = rounded.reduce((s, x, idx) => (idx === maxIdx ? s : s + x), 0);
+  if (otherSum < 99.999) {
+    rounded[maxIdx] = Math.max(0.001, Math.round((100 - otherSum) * 1000) / 1000);
+  }
+
+  return items.map((it, idx) => ({
+    id: it.id,
+    value: Number(it.value),
+    chance: rounded[idx],
+  }));
+}
+
+export function setCaseRtpTx(caseId, targetRtpPercent, mode = "rebalance_chances") {
+  const cleanId = String(caseId || "").trim();
+  const targetRtp = Number(targetRtpPercent);
+  const cleanMode = mode === "scale_values" ? "scale_values" : "rebalance_chances";
+  if (!cleanId) {
+    throw new ApiError(400, "VALIDATION_ERROR", "Thiếu mã rương.");
+  }
+  if (!Number.isFinite(targetRtp) || targetRtp < 5 || targetRtp > 500) {
+    throw new ApiError(400, "VALIDATION_ERROR", "RTP mục tiêu phải nằm trong khoảng 5% – 500%.");
+  }
+
+  return withTransaction(() => {
+    const chest = db.prepare("SELECT * FROM cases WHERE id = ?").get(cleanId);
+    if (!chest) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy rương.");
+
+    const items = db
+      .prepare("SELECT * FROM case_items WHERE case_id = ? ORDER BY id ASC")
+      .all(cleanId);
+    const updates = solveCaseRtpUpdates(chest, items, targetRtp, cleanMode);
+
+    const stmt = db.prepare("UPDATE case_items SET value = ?, chance = ? WHERE id = ?");
+    for (const u of updates) {
+      stmt.run(u.value, u.chance, u.id);
+    }
+
+    invalidateCasesCache();
+    return getCases();
+  });
+}
+
+export function setAllCasesRtpTx(targetRtpPercent, mode = "rebalance_chances") {
+  const targetRtp = Number(targetRtpPercent);
+  const cleanMode = mode === "scale_values" ? "scale_values" : "rebalance_chances";
+  if (!Number.isFinite(targetRtp) || targetRtp < 5 || targetRtp > 500) {
+    throw new ApiError(400, "VALIDATION_ERROR", "RTP mục tiêu phải nằm trong khoảng 5% – 500%.");
+  }
+
+  return withTransaction(() => {
+    const allCases = db.prepare("SELECT * FROM cases ORDER BY sort_order ASC").all();
+    const getItemsStmt = db.prepare("SELECT * FROM case_items WHERE case_id = ? ORDER BY id ASC");
+    const updateStmt = db.prepare("UPDATE case_items SET value = ?, chance = ? WHERE id = ?");
+    let updatedCount = 0;
+    const skipped = [];
+
+    for (const chest of allCases) {
+      const items = getItemsStmt.all(chest.id);
+      try {
+        const updates = solveCaseRtpUpdates(chest, items, targetRtp, cleanMode);
+        for (const u of updates) {
+          updateStmt.run(u.value, u.chance, u.id);
+        }
+        updatedCount += 1;
+      } catch (err) {
+        skipped.push({
+          id: chest.id,
+          name: chest.name,
+          reason: err instanceof Error ? err.message : "Không thể áp dụng RTP",
+        });
+      }
+    }
+
+    invalidateCasesCache();
+    return {
+      updatedCount,
+      totalCases: allCases.length,
+      skipped,
+      cases: getCases(),
+    };
   });
 }
 
@@ -838,34 +1089,10 @@ export function createCaseTx(input) {
   const init = input?.initialItem;
   let initialItem;
   if (init && String(init.item_id || "").trim()) {
-    const itemId = String(init.item_id || "").trim();
-    const itemName = String(init.name || itemId).trim();
-    const rarity = String(init.rarity || "milspec").trim().toLowerCase();
-    const itemValue = Math.floor(Number(init.value));
-    const itemChance = Number(init.chance);
-    if (!/^[a-zA-Z0-9_:-]{1,64}$/.test(itemId)) {
-      throw new ApiError(400, "VALIDATION_ERROR", "Mã vật phẩm khởi đầu không hợp lệ.");
-    }
-    if (!itemName) {
-      throw new ApiError(400, "VALIDATION_ERROR", "Tên vật phẩm khởi đầu không được trống.");
-    }
-    if (!Object.hasOwn(RARITY_COLOR_MAP, rarity)) {
-      throw new ApiError(400, "VALIDATION_ERROR", "Độ hiếm vật phẩm khởi đầu không hợp lệ.");
-    }
-    if (!Number.isFinite(itemValue) || itemValue < 0) {
-      throw new ApiError(400, "VALIDATION_ERROR", "Giá trị vật phẩm khởi đầu không hợp lệ.");
-    }
-    if (!Number.isFinite(itemChance) || itemChance <= 0 || itemChance > 100) {
-      throw new ApiError(400, "VALIDATION_ERROR", "Tỉ lệ vật phẩm khởi đầu phải thuộc (0, 100].");
-    }
-    initialItem = {
-      item_id: itemId,
-      name: itemName,
-      rarity,
-      color: RARITY_COLOR_MAP[rarity],
-      value: itemValue,
-      chance: itemChance,
-    };
+    initialItem = normalizeCaseItemInput(init, {
+      defaultRarity: "milspec",
+      fallbackNameToId: true,
+    });
   } else {
     initialItem = {
       item_id: `${id.replace(/-/g, "_")}_item_1`,

@@ -170,7 +170,7 @@ export function SiteHeader() {
                   className={`nav-link ${location.pathname === "/builders" ? "on" : ""}`}
                   to="/builders"
                 >
-                  🏗️ Thuê xây nhà
+                  🏗️ Build kiến trúc
                 </Link>
               </li>
               <li>

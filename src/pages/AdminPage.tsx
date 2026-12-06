@@ -2,6 +2,12 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { Navigate } from "react-router-dom";
 import { UserState, useApp } from "../context/AppContext";
 import { ChestVariant, JellyCase, RARITY_LABELS, Rarity, formatCoin } from "../data/jellyvale";
+import {
+  MINECRAFT_CATEGORIES,
+  MINECRAFT_VANILLA_ITEMS,
+  MinecraftCategory,
+  VanillaMinecraftItem,
+} from "../data/minecraftItems";
 
 interface AdminOverview {
   stats: {
@@ -99,11 +105,23 @@ export function AdminPage() {
   // Selected chest & editing state
   const [targetCaseId, setTargetCaseId] = useState("jelly-starter");
   const [editingPrice, setEditingPrice] = useState("");
+  const [itemSource, setItemSource] = useState<"nexo" | "minecraft">("nexo");
+  const [vanillaCategory, setVanillaCategory] = useState<"Tất cả" | MinecraftCategory>("Tất cả");
   const [newItemId, setNewItemId] = useState("");
   const [newItemName, setNewItemName] = useState("");
   const [newItemRarity, setNewItemRarity] = useState<Rarity>("restricted");
   const [newItemValue, setNewItemValue] = useState("15000");
   const [newItemChance, setNewItemChance] = useState("1");
+
+  // RTP & inline item edit state
+  const [targetRtpInput, setTargetRtpInput] = useState("85");
+  const [rtpMode, setRtpMode] = useState<"rebalance_chances" | "scale_values">("rebalance_chances");
+  const [rtpBusy, setRtpBusy] = useState(false);
+  const [editingItemId, setEditingItemId] = useState("");
+  const [editItemName, setEditItemName] = useState("");
+  const [editItemRarity, setEditItemRarity] = useState<Rarity>("consumer");
+  const [editItemValue, setEditItemValue] = useState("0");
+  const [editItemChance, setEditItemChance] = useState("1");
 
   // Create chest form state
   const [showCreateCase, setShowCreateCase] = useState(false);
@@ -157,12 +175,70 @@ export function AdminPage() {
     [data?.cases, targetCaseId],
   );
 
+  const activeCaseMetrics = useMemo(() => {
+    if (!activeEditCase) {
+      return {
+        totalChance: 0,
+        rarePct: 0,
+        ev: 0,
+        rtp: 0,
+        houseEdge: 0,
+        minRtp: 0,
+        maxRtp: 0,
+        isSumExact: false,
+      };
+    }
+    const pool = activeEditCase.pool || [];
+    const totalChance = pool.reduce((s, p) => s + Math.max(0, Number(p.chance)), 0);
+    const rarePct = pool
+      .filter((p) => p.rarity === "restricted" || p.rarity === "classified" || p.rarity === "covert")
+      .reduce(
+        (s, p) => s + (totalChance > 0 ? (Math.max(0, Number(p.chance)) / totalChance) * 100 : 0),
+        0,
+      );
+    const ev =
+      totalChance > 0
+        ? pool.reduce((s, p) => s + Number(p.value) * (Math.max(0, Number(p.chance)) / totalChance), 0)
+        : 0;
+    const rtp = activeEditCase.price > 0 ? (ev / activeEditCase.price) * 100 : 0;
+    const values = pool.map((p) => Math.max(0, Number(p.value || 0)));
+    const minV = values.length ? Math.min(...values) : 0;
+    const maxV = values.length ? Math.max(...values) : 0;
+    const minRtp = activeEditCase.price > 0 ? (minV / activeEditCase.price) * 100 : 0;
+    const maxRtp = activeEditCase.price > 0 ? (maxV / activeEditCase.price) * 100 : 0;
+    return {
+      totalChance,
+      rarePct,
+      ev,
+      rtp,
+      houseEdge: 100 - rtp,
+      minRtp,
+      maxRtp,
+      isSumExact: Math.abs(totalChance - 100) < 0.05,
+    };
+  }, [activeEditCase]);
+
   useEffect(() => {
     if (activeEditCase) {
       setEditingPrice(String(activeEditCase.price));
+      setEditingItemId("");
+      setTargetRtpInput(activeCaseMetrics.rtp > 0 ? activeCaseMetrics.rtp.toFixed(1) : "85");
       if (targetCaseId !== activeEditCase.id) setTargetCaseId(activeEditCase.id);
     }
-  }, [activeEditCase, targetCaseId]);
+  }, [activeCaseMetrics.rtp, activeEditCase, targetCaseId]);
+
+  const vanillaQuickMatches = useMemo(() => {
+    const q = quickPickQuery.trim().toLowerCase();
+    return MINECRAFT_VANILLA_ITEMS.filter((it) => {
+      if (vanillaCategory !== "Tất cả" && it.category !== vanillaCategory) return false;
+      if (!q) return true;
+      return (
+        it.id.toLowerCase().includes(q) ||
+        it.name.toLowerCase().includes(q) ||
+        it.category.toLowerCase().includes(q)
+      );
+    }).slice(0, q ? 12 : 8);
+  }, [quickPickQuery, vanillaCategory]);
 
   const quickPickMatches = useMemo(() => {
     if (!nexoCatalog?.items.length) return [];
@@ -223,11 +299,22 @@ export function AdminPage() {
   };
 
   const applyNexoToAddForm = (item: NexoCatalogItem) => {
+    setItemSource("nexo");
     setNewItemId(item.id);
     setNewItemName(item.name);
     setSelectedNexoModel(item.model);
     setQuickPickQuery("");
     setTab("cases");
+  };
+
+  const applyVanillaToAddForm = (item: VanillaMinecraftItem) => {
+    setItemSource("minecraft");
+    setNewItemId(item.id);
+    setNewItemName(item.name.replace(/\s*\([^)]*\)$/, ""));
+    setNewItemRarity(item.suggestedRarity);
+    setNewItemValue(String(item.suggestedValue));
+    setSelectedNexoModel("");
+    setQuickPickQuery("");
   };
 
   const handleCreateCase = async (e: FormEvent) => {
@@ -324,6 +411,7 @@ export function AdminPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         caseId: activeEditCase.id,
+        source: itemSource,
         item_id: newItemId,
         name: newItemName,
         rarity: newItemRarity,
@@ -342,6 +430,110 @@ export function AdminPage() {
     setNewItemId("");
     setNewItemName("");
     setSelectedNexoModel("");
+  };
+
+  const startEditingItem = (item: JellyCase["pool"][number]) => {
+    setEditingItemId(item.item_id);
+    setEditItemName(item.name);
+    setEditItemRarity(item.rarity);
+    setEditItemValue(String(item.value));
+    setEditItemChance(String(item.chance));
+    setNotice("");
+    setError("");
+  };
+
+  const handleUpdateItem = async (e: FormEvent, itemId: string) => {
+    e.preventDefault();
+    if (!activeEditCase) return;
+    setNotice("");
+    setError("");
+    const res = await fetch("/api/admin/cases/items/update", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        caseId: activeEditCase.id,
+        item_id: itemId,
+        name: editItemName,
+        rarity: editItemRarity,
+        value: Number(editItemValue),
+        chance: Number(editItemChance),
+      }),
+    });
+    const body = await res.json();
+    if (!res.ok) {
+      setError(body?.error?.message || "Lỗi cập nhật vật phẩm.");
+      return;
+    }
+    setCases(body.cases);
+    setData((prev) => (prev ? { ...prev, cases: body.cases, auditLogs: body.auditLogs } : prev));
+    setEditingItemId("");
+    setNotice(`Đã cập nhật "${editItemName}" (${itemId}).`);
+  };
+
+  const handleApplyCaseRtp = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeEditCase || rtpBusy) return;
+    const targetRtp = Number(targetRtpInput);
+    setRtpBusy(true);
+    setNotice("");
+    setError("");
+    try {
+      const res = await fetch("/api/admin/cases/rtp", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caseId: activeEditCase.id,
+          targetRtp,
+          mode: rtpMode,
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        setError(body?.error?.message || "Không thể điều chỉnh RTP.");
+        return;
+      }
+      setCases(body.cases);
+      setData((prev) => (prev ? { ...prev, cases: body.cases, auditLogs: body.auditLogs } : prev));
+      setNotice(`Đã điều chỉnh RTP rương "${activeEditCase.name}" về ~${targetRtp.toFixed(1)}%.`);
+    } finally {
+      setRtpBusy(false);
+    }
+  };
+
+  const handleApplyAllCasesRtp = async () => {
+    if (rtpBusy) return;
+    const targetRtp = Number(targetRtpInput);
+    const modeLabel =
+      rtpMode === "rebalance_chances" ? "cân lại tỉ lệ rơi (%)" : "cân lại giá trị Coin";
+    if (!window.confirm(`Áp dụng RTP ${targetRtp}% (${modeLabel}) cho TẤT CẢ rương?`)) return;
+    setRtpBusy(true);
+    setNotice("");
+    setError("");
+    try {
+      const res = await fetch("/api/admin/cases/rtp-all", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targetRtp, mode: rtpMode }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        setError(body?.error?.message || "Không thể điều chỉnh RTP toàn bộ rương.");
+        return;
+      }
+      setCases(body.cases);
+      setData((prev) => (prev ? { ...prev, cases: body.cases, auditLogs: body.auditLogs } : prev));
+      const skippedText = body.skipped?.length
+        ? ` · Bỏ qua ${body.skipped.length} rương (${body.skipped.map((s: { name: string }) => s.name).join(", ")})`
+        : "";
+      setNotice(
+        `Đã áp dụng RTP ${targetRtp}% cho ${body.updatedCount}/${body.totalCases} rương${skippedText}.`,
+      );
+    } finally {
+      setRtpBusy(false);
+    }
   };
 
   const handleRemoveItem = async (caseId: string, itemId: string, itemName: string) => {
@@ -563,25 +755,39 @@ export function AdminPage() {
                     style={inputStyle}
                   />
                 </div>
-                {nexoCatalog?.items.length ? (
-                  <select
-                    value={newCaseInitId}
-                    onChange={(e) => {
-                      const id = e.target.value;
-                      setNewCaseInitId(id);
-                      const found = nexoCatalog.items.find((x) => x.id === id);
-                      setNewCaseInitName(found ? found.name : "");
-                    }}
-                    style={inputStyle}
-                  >
-                    <option value="">-- Món khởi đầu mặc định (100%) --</option>
-                    {nexoCatalog.items.map((it) => (
-                      <option key={it.id} value={it.id}>
-                        [{it.pack}] {it.name} ({it.id})
+                <select
+                  value={newCaseInitId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setNewCaseInitId(id);
+                    const nexoFound = nexoCatalog?.items.find((x) => x.id === id);
+                    if (nexoFound) {
+                      setNewCaseInitName(nexoFound.name);
+                      return;
+                    }
+                    const mcFound = MINECRAFT_VANILLA_ITEMS.find((x) => x.id === id);
+                    setNewCaseInitName(mcFound ? mcFound.name.replace(/\s*\([^)]*\)$/, "") : "");
+                  }}
+                  style={inputStyle}
+                >
+                  <option value="">-- Món khởi đầu mặc định (100%) --</option>
+                  <optgroup label="🧱 Vật phẩm Minecraft Mặc Định">
+                    {MINECRAFT_VANILLA_ITEMS.slice(0, 35).map((mcItem) => (
+                      <option key={mcItem.id} value={mcItem.id}>
+                        [MC] {mcItem.name} ({mcItem.id})
                       </option>
                     ))}
-                  </select>
-                ) : null}
+                  </optgroup>
+                  {nexoCatalog?.items.length ? (
+                    <optgroup label="✨ Vật phẩm Nexo API">
+                      {nexoCatalog.items.map((it) => (
+                        <option key={it.id} value={it.id}>
+                          [{it.pack}] {it.name} ({it.id})
+                        </option>
+                      ))}
+                    </optgroup>
+                  ) : null}
+                </select>
                 <button type="submit" className="cf-btn-primary" style={{ padding: "8px 12px" }}>
                   Tạo rương ngay
                 </button>
@@ -683,7 +889,7 @@ export function AdminPage() {
               {/* Inline Price Editor */}
               <form
                 onSubmit={handleUpdateCasePrice}
-                style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 14 }}
+                style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 12 }}
               >
                 <span style={{ fontSize: "0.82rem", color: "hsl(var(--text-muted))", whiteSpace: "nowrap" }}>
                   Giá mở (Coin):
@@ -700,7 +906,108 @@ export function AdminPage() {
                 </button>
               </form>
 
-              {/* Quick Nexo Picker + Add Item */}
+              {/* RTP Adjustment Panel */}
+              <form
+                onSubmit={handleApplyCaseRtp}
+                style={{
+                  display: "grid",
+                  gap: 9,
+                  padding: 12,
+                  borderRadius: 10,
+                  background: "hsl(var(--surface-overlay))",
+                  border: "1px solid hsl(var(--border-subtle))",
+                  marginBottom: 14,
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <strong style={{ fontSize: "0.86rem" }}>🎯 Điều chỉnh RTP hoàn trả</strong>
+                  <span style={{ fontFamily: "var(--font-mono)", fontSize: "0.75rem", color: "hsl(var(--text-muted))" }}>
+                    EV {formatCoin(activeCaseMetrics.ev)} Coin · RTP{" "}
+                    <strong style={{ color: activeCaseMetrics.rtp <= 100 ? "#10b981" : "#f59e0b" }}>
+                      {activeCaseMetrics.rtp.toFixed(1)}%
+                    </strong>{" "}
+                    · Edge {activeCaseMetrics.houseEdge.toFixed(1)}%
+                  </span>
+                </div>
+
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                  {[60, 75, 85, 92, 100, 115].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className={`jv-chip ${Math.abs(Number(targetRtpInput) - preset) < 0.5 ? "is-active" : ""}`}
+                      style={{ padding: "3px 9px", fontSize: "0.74rem" }}
+                      onClick={() => setTargetRtpInput(String(preset))}
+                    >
+                      {preset}%
+                    </button>
+                  ))}
+                  {rtpMode === "rebalance_chances" && (
+                    <span style={{ fontSize: "0.72rem", color: "hsl(var(--text-muted))", marginLeft: "auto" }}>
+                      Biên tỉ lệ rơi: {activeCaseMetrics.minRtp.toFixed(1)}% – {activeCaseMetrics.maxRtp.toFixed(1)}%
+                    </span>
+                  )}
+                </div>
+
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  <input
+                    type="range"
+                    min={rtpMode === "rebalance_chances" ? Math.max(10, Math.floor(activeCaseMetrics.minRtp)) : 20}
+                    max={
+                      rtpMode === "rebalance_chances"
+                        ? Math.max(Math.ceil(activeCaseMetrics.minRtp) + 10, Math.min(250, Math.ceil(activeCaseMetrics.maxRtp)))
+                        : 200
+                    }
+                    step={0.5}
+                    value={Math.min(500, Math.max(5, Number(targetRtpInput) || 85))}
+                    onChange={(e) => setTargetRtpInput(e.target.value)}
+                    style={{ flex: 1, minWidth: 120 }}
+                  />
+                  <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                    <input
+                      type="number"
+                      min={5}
+                      max={500}
+                      step="0.5"
+                      value={targetRtpInput}
+                      onChange={(e) => setTargetRtpInput(e.target.value)}
+                      style={{ ...inputStyle, width: 76 }}
+                      required
+                    />
+                    <span style={{ fontSize: "0.82rem", fontWeight: 700 }}>%</span>
+                  </div>
+                  <select
+                    value={rtpMode}
+                    onChange={(e) => setRtpMode(e.target.value as "rebalance_chances" | "scale_values")}
+                    style={{ ...inputStyle, minWidth: 165 }}
+                  >
+                    <option value="rebalance_chances">Cân lại tỉ lệ rơi (%)</option>
+                    <option value="scale_values">Cân lại giá trị Coin</option>
+                  </select>
+                </div>
+
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                  <button
+                    type="button"
+                    className="cf-btn-ghost"
+                    disabled={rtpBusy}
+                    style={{ padding: "6px 11px", fontSize: "0.78rem" }}
+                    onClick={handleApplyAllCasesRtp}
+                  >
+                    Áp dụng tất cả rương
+                  </button>
+                  <button
+                    type="submit"
+                    className="cf-btn-primary"
+                    disabled={rtpBusy}
+                    style={{ padding: "6px 13px", fontSize: "0.8rem" }}
+                  >
+                    {rtpBusy ? "Đang tính…" : "Áp dụng RTP rương này"}
+                  </button>
+                </div>
+              </form>
+
+              {/* Quick Nexo / Vanilla Minecraft Picker + Add Item */}
               <form
                 onSubmit={handleAddItem}
                 style={{
@@ -713,86 +1020,190 @@ export function AdminPage() {
                   marginBottom: 14,
                 }}
               >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                  <strong style={{ fontSize: "0.86rem" }}>+ Thêm vật phẩm / Nexo Model</strong>
-                  {selectedNexoModel && (
-                    <code style={{ fontSize: "0.72rem", color: "#38bdf8" }}>
-                      model: {selectedNexoModel}
-                    </code>
-                  )}
-                </div>
-
-                {/* Live Nexo Quick Search */}
-                <div style={{ position: "relative" }}>
-                  <input
-                    type="text"
-                    placeholder={
-                      nexoLoading
-                        ? "Đang đồng bộ Nexo API…"
-                        : `Tìm nhanh từ ${nexoCatalog?.items.length ?? 0} mã Nexo (tên, item_id, model)…`
-                    }
-                    value={quickPickQuery}
-                    onChange={(e) => setQuickPickQuery(e.target.value)}
-                    style={{ ...inputStyle, width: "100%", boxSizing: "border-box" }}
-                  />
-                  {quickPickQuery.trim() && quickPickMatches.length > 0 && (
-                    <div
-                      style={{
-                        display: "grid",
-                        gap: 4,
-                        maxHeight: 170,
-                        overflowY: "auto",
-                        marginTop: 6,
-                        padding: 6,
-                        borderRadius: 8,
-                        background: "hsl(var(--surface-raised))",
-                        border: "1px solid hsl(var(--border-strong))",
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <strong style={{ fontSize: "0.86rem" }}>+ Thêm vật phẩm vào rương</strong>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      type="button"
+                      className={itemSource === "nexo" ? "cf-btn-primary" : "cf-btn-ghost"}
+                      style={{ padding: "4px 10px", fontSize: "0.75rem" }}
+                      onClick={() => {
+                        setItemSource("nexo");
+                        setQuickPickQuery("");
                       }}
                     >
-                      {quickPickMatches.map((it) => (
+                      ✨ Nexo API
+                    </button>
+                    <button
+                      type="button"
+                      className={itemSource === "minecraft" ? "cf-btn-primary" : "cf-btn-ghost"}
+                      style={{ padding: "4px 10px", fontSize: "0.75rem" }}
+                      onClick={() => {
+                        setItemSource("minecraft");
+                        setSelectedNexoModel("");
+                        setQuickPickQuery("");
+                      }}
+                    >
+                      🧱 Minecraft Mặc Định
+                    </button>
+                  </div>
+                </div>
+
+                {itemSource === "minecraft" ? (
+                  <>
+                    <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+                      {MINECRAFT_CATEGORIES.map((cat) => (
                         <button
-                          key={it.id}
+                          key={cat}
                           type="button"
-                          onClick={() => applyNexoToAddForm(it)}
-                          style={{
-                            display: "flex",
-                            justifyContent: "space-between",
-                            alignItems: "center",
-                            gap: 8,
-                            padding: "6px 8px",
-                            borderRadius: 6,
-                            border: "none",
-                            background: "transparent",
-                            color: "inherit",
-                            textAlign: "left",
-                            cursor: "pointer",
-                            fontSize: "0.8rem",
-                          }}
+                          className={`jv-chip ${vanillaCategory === cat ? "is-active" : ""}`}
+                          style={{ padding: "3px 8px", fontSize: "0.72rem" }}
+                          onClick={() => setVanillaCategory(cat)}
                         >
-                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            <strong>{it.name}</strong>{" "}
-                            <code style={{ opacity: 0.7 }}>{it.id}</code>
-                          </span>
-                          <span
-                            style={{
-                              fontSize: "0.7rem",
-                              fontFamily: "var(--font-mono)",
-                              color: "#38bdf8",
-                              flexShrink: 0,
-                            }}
-                          >
-                            {it.model || it.material}
-                          </span>
+                          {cat}
                         </button>
                       ))}
                     </div>
-                  )}
-                </div>
+                    <input
+                      type="text"
+                      placeholder={`Tìm từ ${MINECRAFT_VANILLA_ITEMS.length} vật phẩm Minecraft (vd: diamond_sword, elytra, kim cương, táo vàng)…`}
+                      value={quickPickQuery}
+                      onChange={(e) => setQuickPickQuery(e.target.value)}
+                      style={{ ...inputStyle, width: "100%", boxSizing: "border-box" }}
+                    />
+                    {vanillaQuickMatches.length > 0 && (
+                      <div
+                        style={{
+                          display: "grid",
+                          gap: 4,
+                          maxHeight: 170,
+                          overflowY: "auto",
+                          padding: 6,
+                          borderRadius: 8,
+                          background: "hsl(var(--surface-raised))",
+                          border: "1px solid hsl(var(--border-strong))",
+                        }}
+                      >
+                        {vanillaQuickMatches.map((it) => (
+                          <button
+                            key={it.id}
+                            type="button"
+                            onClick={() => applyVanillaToAddForm(it)}
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                              gap: 8,
+                              padding: "6px 8px",
+                              borderRadius: 6,
+                              border: "none",
+                              background: "transparent",
+                              color: "inherit",
+                              textAlign: "left",
+                              cursor: "pointer",
+                              fontSize: "0.8rem",
+                            }}
+                          >
+                            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              <strong>{it.name}</strong>{" "}
+                              <code style={{ opacity: 0.72 }}>{it.id}</code>
+                            </span>
+                            <span
+                              style={{
+                                fontSize: "0.7rem",
+                                fontFamily: "var(--font-mono)",
+                                color: "#10b981",
+                                flexShrink: 0,
+                              }}
+                            >
+                              {formatCoin(it.suggestedValue)} Coin
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div style={{ position: "relative" }}>
+                    {selectedNexoModel && (
+                      <div style={{ fontSize: "0.72rem", color: "#38bdf8", marginBottom: 4 }}>
+                        <code>model: {selectedNexoModel}</code>
+                      </div>
+                    )}
+                    <input
+                      type="text"
+                      placeholder={
+                        nexoLoading
+                          ? "Đang đồng bộ Nexo API…"
+                          : `Tìm nhanh từ ${nexoCatalog?.items.length ?? 0} mã Nexo (tên, item_id, model)…`
+                      }
+                      value={quickPickQuery}
+                      onChange={(e) => setQuickPickQuery(e.target.value)}
+                      style={{ ...inputStyle, width: "100%", boxSizing: "border-box" }}
+                    />
+                    {quickPickQuery.trim() && quickPickMatches.length > 0 && (
+                      <div
+                        style={{
+                          display: "grid",
+                          gap: 4,
+                          maxHeight: 170,
+                          overflowY: "auto",
+                          marginTop: 6,
+                          padding: 6,
+                          borderRadius: 8,
+                          background: "hsl(var(--surface-raised))",
+                          border: "1px solid hsl(var(--border-strong))",
+                        }}
+                      >
+                        {quickPickMatches.map((it) => (
+                          <button
+                            key={it.id}
+                            type="button"
+                            onClick={() => applyNexoToAddForm(it)}
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                              gap: 8,
+                              padding: "6px 8px",
+                              borderRadius: 6,
+                              border: "none",
+                              background: "transparent",
+                              color: "inherit",
+                              textAlign: "left",
+                              cursor: "pointer",
+                              fontSize: "0.8rem",
+                            }}
+                          >
+                            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              <strong>{it.name}</strong>{" "}
+                              <code style={{ opacity: 0.7 }}>{it.id}</code>
+                            </span>
+                            <span
+                              style={{
+                                fontSize: "0.7rem",
+                                fontFamily: "var(--font-mono)",
+                                color: "#38bdf8",
+                                flexShrink: 0,
+                              }}
+                            >
+                              {it.model || it.material}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                   <input
                     type="text"
-                    placeholder="Mã Nexo (item_id)"
+                    placeholder={
+                      itemSource === "minecraft"
+                        ? "Mã Minecraft (vd: diamond_sword hoặc minecraft:elytra)"
+                        : "Mã Nexo (item_id)"
+                    }
                     value={newItemId}
                     onChange={(e) => setNewItemId(e.target.value)}
                     required
@@ -807,6 +1218,13 @@ export function AdminPage() {
                     style={inputStyle}
                   />
                 </div>
+
+                {itemSource === "minecraft" && (
+                  <div style={{ fontSize: "0.72rem", color: "hsl(var(--text-muted))" }}>
+                    Có thể chọn nhanh ở trên hoặc gõ bất kỳ ID chuẩn Minecraft nào (tự chuẩn hóa thành{" "}
+                    <code>minecraft:&lt;id&gt;</code> và phát bằng lệnh <code>minecraft:give</code> khi rút đồ).
+                  </div>
+                )}
 
                 <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr 0.8fr auto", gap: 8 }}>
                   <select
@@ -831,9 +1249,9 @@ export function AdminPage() {
                   />
                   <input
                     type="number"
-                    min={0.1}
+                    min={0.001}
                     max={100}
-                    step="0.1"
+                    step="0.01"
                     placeholder="Tỉ lệ %"
                     value={newItemChance}
                     onChange={(e) => setNewItemChance(e.target.value)}
@@ -847,91 +1265,157 @@ export function AdminPage() {
               </form>
 
               {/* Pool Stats & Items */}
-              {(() => {
-                const totalChance = activeEditCase.pool.reduce(
-                  (s, p) => s + Math.max(0, Number(p.chance)),
-                  0,
-                );
-                const rarePct = activeEditCase.pool
-                  .filter((p) => p.rarity === "restricted" || p.rarity === "classified" || p.rarity === "covert")
-                  .reduce((s, p) => s + (totalChance > 0 ? (Math.max(0, Number(p.chance)) / totalChance) * 100 : 0), 0);
-                const ev =
-                  totalChance > 0
-                    ? activeEditCase.pool.reduce(
-                        (s, p) => s + Number(p.value) * (Math.max(0, Number(p.chance)) / totalChance),
-                        0,
-                      )
-                    : 0;
-                const rtp = activeEditCase.price > 0 ? (ev / activeEditCase.price) * 100 : 0;
-                const isSumExact = Math.abs(totalChance - 100) < 0.05;
-                return (
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      gap: 8,
-                      flexWrap: "wrap",
-                      marginBottom: 8,
-                    }}
-                  >
-                    <strong style={{ fontSize: "0.9rem" }}>
-                      Vật phẩm ({activeEditCase.pool.length})
-                    </strong>
-                    <span
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 8,
+                  flexWrap: "wrap",
+                  marginBottom: 8,
+                }}
+              >
+                <strong style={{ fontSize: "0.9rem" }}>
+                  Vật phẩm ({activeEditCase.pool.length})
+                </strong>
+                <span
+                  style={{
+                    fontFamily: "var(--font-mono)",
+                    fontSize: "0.75rem",
+                    fontWeight: 700,
+                    color: activeCaseMetrics.isSumExact ? "#10b981" : "#f59e0b",
+                  }}
+                >
+                  Tổng {activeCaseMetrics.totalChance.toFixed(1)}% · Hiếm {activeCaseMetrics.rarePct.toFixed(1)}% · RTP{" "}
+                  {activeCaseMetrics.rtp.toFixed(1)}%
+                </span>
+              </div>
+
+              <div style={{ display: "grid", gap: 6, maxHeight: 340, overflowY: "auto" }}>
+                {activeEditCase.pool.map((item) => {
+                  const isVanilla = item.item_id.toLowerCase().startsWith("minecraft:");
+                  const isEditing = editingItemId === item.item_id;
+                  return (
+                    <div
+                      key={item.item_id}
                       style={{
-                        fontFamily: "var(--font-mono)",
-                        fontSize: "0.75rem",
-                        fontWeight: 700,
-                        color: isSumExact ? "#10b981" : "#f59e0b",
+                        display: "grid",
+                        gap: 8,
+                        padding: "7px 10px",
+                        borderRadius: 8,
+                        borderLeft: `4px solid ${item.color}`,
+                        background: "hsl(var(--surface-overlay))",
+                        fontSize: "0.84rem",
                       }}
                     >
-                      Tổng {totalChance.toFixed(1)}% · Hiếm {rarePct.toFixed(1)}% · RTP {rtp.toFixed(1)}%
-                    </span>
-                  </div>
-                );
-              })()}
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            <span
+                              style={{
+                                display: "inline-block",
+                                marginRight: 6,
+                                padding: "1px 5px",
+                                borderRadius: 4,
+                                fontSize: "0.66rem",
+                                fontWeight: 800,
+                                background: isVanilla ? "rgba(16,185,129,0.18)" : "rgba(56,189,248,0.18)",
+                                color: isVanilla ? "#34d399" : "#38bdf8",
+                              }}
+                            >
+                              {isVanilla ? "MC" : "NEXO"}
+                            </span>
+                            <strong>{item.name}</strong>{" "}
+                            <code style={{ opacity: 0.72, fontSize: "0.76rem" }}>{item.item_id}</code>
+                          </div>
+                          <div style={{ fontSize: "0.74rem", color: "hsl(var(--text-muted))" }}>
+                            <span style={{ color: item.color, fontWeight: 700 }}>
+                              {RARITY_LABELS[item.rarity]}
+                            </span>{" "}
+                            · {formatCoin(item.value)} Coin · {item.chance}%
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
+                          <button
+                            type="button"
+                            className="cf-btn-ghost"
+                            style={{ padding: "4px 8px", fontSize: "0.74rem" }}
+                            onClick={() => (isEditing ? setEditingItemId("") : startEditingItem(item))}
+                          >
+                            {isEditing ? "Hủy" : "Sửa"}
+                          </button>
+                          <button
+                            type="button"
+                            className="cf-btn-ghost"
+                            style={{ padding: "4px 8px", fontSize: "0.74rem" }}
+                            onClick={() => handleRemoveItem(activeEditCase.id, item.item_id, item.name)}
+                          >
+                            Xóa
+                          </button>
+                        </div>
+                      </div>
 
-              <div style={{ display: "grid", gap: 6, maxHeight: 280, overflowY: "auto" }}>
-                {activeEditCase.pool.map((item) => (
-                  <div
-                    key={item.item_id}
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      gap: 8,
-                      padding: "7px 10px",
-                      borderRadius: 8,
-                      borderLeft: `4px solid ${item.color}`,
-                      background: "hsl(var(--surface-overlay))",
-                      fontSize: "0.84rem",
-                    }}
-                  >
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        <strong>{item.name}</strong>{" "}
-                        <code style={{ opacity: 0.72, fontSize: "0.76rem" }}>{item.item_id}</code>
-                      </div>
-                      <div style={{ fontSize: "0.74rem", color: "hsl(var(--text-muted))" }}>
-                        <span style={{ color: item.color, fontWeight: 700 }}>
-                          {RARITY_LABELS[item.rarity]}
-                        </span>{" "}
-                        · {formatCoin(item.value)} Coin · {item.chance}%
-                      </div>
+                      {isEditing && (
+                        <form
+                          onSubmit={(e) => handleUpdateItem(e, item.item_id)}
+                          style={{
+                            display: "grid",
+                            gridTemplateColumns: "1.4fr 1fr 0.9fr 0.7fr auto",
+                            gap: 6,
+                            alignItems: "center",
+                          }}
+                        >
+                          <input
+                            type="text"
+                            value={editItemName}
+                            onChange={(e) => setEditItemName(e.target.value)}
+                            placeholder="Tên"
+                            required
+                            style={{ ...inputStyle, padding: "5px 8px", fontSize: "0.8rem" }}
+                          />
+                          <select
+                            value={editItemRarity}
+                            onChange={(e) => setEditItemRarity(e.target.value as Rarity)}
+                            style={{ ...inputStyle, padding: "5px 8px", fontSize: "0.8rem" }}
+                          >
+                            {RARITY_OPTIONS.map((r) => (
+                              <option key={r} value={r}>
+                                {RARITY_LABELS[r]}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="number"
+                            min={0}
+                            value={editItemValue}
+                            onChange={(e) => setEditItemValue(e.target.value)}
+                            placeholder="Coin"
+                            required
+                            style={{ ...inputStyle, padding: "5px 8px", fontSize: "0.8rem" }}
+                          />
+                          <input
+                            type="number"
+                            min={0.001}
+                            max={100}
+                            step="0.001"
+                            value={editItemChance}
+                            onChange={(e) => setEditItemChance(e.target.value)}
+                            placeholder="%"
+                            required
+                            style={{ ...inputStyle, padding: "5px 8px", fontSize: "0.8rem" }}
+                          />
+                          <button
+                            type="submit"
+                            className="cf-btn-primary"
+                            style={{ padding: "5px 10px", fontSize: "0.76rem" }}
+                          >
+                            Lưu
+                          </button>
+                        </form>
+                      )}
                     </div>
-                    <button
-                      type="button"
-                      className="cf-btn-ghost"
-                      style={{ padding: "4px 8px", fontSize: "0.74rem", flexShrink: 0 }}
-                      onClick={() =>
-                        handleRemoveItem(activeEditCase.id, item.item_id, item.name)
-                      }
-                    >
-                      Xóa
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </section>
           )}
