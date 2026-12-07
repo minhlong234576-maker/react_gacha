@@ -1,10 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import {
-  CASES as FALLBACK_CASES,
   CaseItemPoolEntry,
   DropItem,
-  INITIAL_BEST_DROP,
-  INITIAL_DROPS,
   JellyCase,
   Rarity,
 } from "../data/jellyvale";
@@ -55,11 +52,12 @@ interface AppContextValue {
   cases: JellyCase[];
   inventory: InventoryItem[];
   drops: DropItem[];
-  bestDrop: DropItem;
+  bestDrop: DropItem | null;
   serverStats: ServerStats;
   theme: "light" | "dark";
   toggleTheme: () => void;
   setCases: React.Dispatch<React.SetStateAction<JellyCase[]>>;
+  syncLiveDrops: (drops: DropItem[], best: DropItem | null) => void;
   updateUserLocal: (next: UserState) => void;
   login: (username: string, password?: string) => Promise<{ error?: string }>;
   logout: () => void;
@@ -150,12 +148,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserState | null>(() =>
     readStorage<UserState | null>("jv_user", null),
   );
-  const [cases, setCases] = useState<JellyCase[]>(FALLBACK_CASES);
+  const [cases, setCases] = useState<JellyCase[]>([]);
   const [inventory, setInventory] = useState<InventoryItem[]>(() =>
     readStorage<InventoryItem[]>("jv_inventory", []),
   );
-  const [drops, setDrops] = useState<DropItem[]>(INITIAL_DROPS);
-  const [bestDrop, setBestDrop] = useState<DropItem>(INITIAL_BEST_DROP);
+  const [drops, setDrops] = useState<DropItem[]>([]);
+  const [bestDrop, setBestDrop] = useState<DropItem | null>(null);
   const [serverStats, setServerStats] = useState<ServerStats>({
     online: true,
     state: "running",
@@ -186,51 +184,71 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
-    const meta = document.querySelector('meta[name="color-scheme"]');
-    if (meta) meta.setAttribute("content", theme);
+    const schemeMeta = document.querySelector('meta[name="color-scheme"]');
+    if (schemeMeta) schemeMeta.setAttribute("content", theme);
+    const themeColor = theme === "dark" ? "#090612" : "#fff7fb";
+    document.querySelectorAll('meta[name="theme-color"]').forEach((m) => {
+      m.setAttribute("content", themeColor);
+    });
   }, [theme]);
 
   useEffect(() => {
     let cancelled = false;
 
-    void apiJson<{ cases: JellyCase[] }>("/api/cases")
-      .then((casesRes) => {
-        if (!cancelled && casesRes.cases?.length) setCases(casesRes.cases);
-      })
-      .catch(() => {
-        /* fallback to static seed */
-      });
-
-    void apiJson<{ drops: DropItem[]; best: DropItem | null }>("/api/drops")
-      .then((dropsRes) => {
-        if (cancelled) return;
-        if (dropsRes.drops?.length) setDrops(dropsRes.drops);
-        if (dropsRes.best) setBestDrop(dropsRes.best);
-      })
-      .catch(() => {});
-
-    void apiJson<ServerStats>("/api/stats")
-      .then((statsRes) => {
-        if (!cancelled && statsRes) setServerStats(statsRes);
-      })
-      .catch(() => {});
-
     void apiJson<{
+      cases: JellyCase[];
+      drops: DropItem[];
+      best: DropItem | null;
+      stats: ServerStats;
       authenticated?: boolean;
       user: UserState | null;
       inventory: InventoryItem[];
-    }>("/api/me")
-      .then((meRes) => {
-        if (!cancelled) {
-          persistUser(meRes.user || null);
-          persistInventory(meRes.inventory || []);
-        }
+    }>("/api/bootstrap")
+      .then((boot) => {
+        if (cancelled) return;
+        if (Array.isArray(boot.cases)) setCases(boot.cases);
+        if (Array.isArray(boot.drops)) setDrops(boot.drops);
+        setBestDrop(boot.best ?? null);
+        if (boot.stats) setServerStats(boot.stats);
+        persistUser(boot.user || null);
+        persistInventory(boot.inventory || []);
       })
       .catch(() => {
-        if (!cancelled) {
-          persistUser(null);
-          persistInventory([]);
-        }
+        if (cancelled) return;
+        void apiJson<{ cases: JellyCase[] }>("/api/cases")
+          .then((casesRes) => {
+            if (!cancelled && Array.isArray(casesRes.cases)) setCases(casesRes.cases);
+          })
+          .catch(() => {});
+        void apiJson<{ drops: DropItem[]; best: DropItem | null }>("/api/drops")
+          .then((dropsRes) => {
+            if (cancelled) return;
+            if (Array.isArray(dropsRes.drops)) setDrops(dropsRes.drops);
+            setBestDrop(dropsRes.best ?? null);
+          })
+          .catch(() => {});
+        void apiJson<ServerStats>("/api/stats")
+          .then((statsRes) => {
+            if (!cancelled && statsRes) setServerStats(statsRes);
+          })
+          .catch(() => {});
+        void apiJson<{
+          authenticated?: boolean;
+          user: UserState | null;
+          inventory: InventoryItem[];
+        }>("/api/me")
+          .then((meRes) => {
+            if (!cancelled) {
+              persistUser(meRes.user || null);
+              persistInventory(meRes.inventory || []);
+            }
+          })
+          .catch(() => {
+            if (!cancelled) {
+              persistUser(null);
+              persistInventory([]);
+            }
+          });
       });
 
     return () => {
@@ -303,8 +321,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             }
             return next;
           });
-          if (res.drops) setDrops(res.drops);
-          if (res.best) setBestDrop(res.best);
+          if (Array.isArray(res.drops)) setDrops(res.drops);
+          if ("best" in res) setBestDrop(res.best ?? null);
         };
         if (!deferCommit) commitResult();
         return { wonItem: res.wonItem, commitResult };
@@ -425,8 +443,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         });
         persistUser(res.user);
         persistInventory(res.inventory);
-        if (res.drops) setDrops(res.drops);
-        if (res.best) setBestDrop(res.best);
+        if (Array.isArray(res.drops)) setDrops(res.drops);
+        if ("best" in res) setBestDrop(res.best ?? null);
         return {
           playerItem: res.playerItem,
           botItem: res.botItem,
@@ -458,8 +476,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         });
         const commitResult = () => {
           persistInventory(res.inventory);
-          if (res.drops) setDrops(res.drops);
-          if (res.best) setBestDrop(res.best);
+          if (Array.isArray(res.drops)) setDrops(res.drops);
+          if ("best" in res) setBestDrop(res.best ?? null);
         };
         if (!deferCommit) commitResult();
         return {
@@ -490,6 +508,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [persistUser, user]);
 
+  const syncLiveDrops = useCallback((nextDrops: DropItem[], nextBest: DropItem | null) => {
+    setDrops(nextDrops);
+    setBestDrop(nextBest);
+  }, []);
+
   const contextValue = useMemo(
     () => ({
       user,
@@ -501,6 +524,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       theme,
       toggleTheme,
       setCases,
+      syncLiveDrops,
       updateUserLocal: persistUser,
       login,
       logout,
@@ -528,6 +552,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       sellInventoryItem,
       serverStats,
       spinRoulette,
+      syncLiveDrops,
       theme,
       toggleTheme,
       upgradeItems,

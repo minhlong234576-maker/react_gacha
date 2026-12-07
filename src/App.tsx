@@ -5,24 +5,37 @@ import { MusicProvider } from "./context/MusicContext";
 import { LiveDropsStrip } from "./components/LiveDropsStrip";
 import { SiteHeader } from "./components/SiteHeader";
 import { SiteFooter } from "./components/SiteFooter";
-import { PetChatbot } from "./components/PetChatbot";
-import { IntroOverlay } from "./components/IntroOverlay";
 import { GlobalMusicPlayer } from "./components/GlobalMusicPlayer";
+import { routeLoaders } from "./routeLoaders";
 
-const LandingPage = lazy(() => import("./pages/LandingPage").then((m) => ({ default: m.LandingPage })));
-const LoginPage = lazy(() => import("./pages/LoginPage").then((m) => ({ default: m.LoginPage })));
-const GachaPage = lazy(() => import("./pages/GachaPage").then((m) => ({ default: m.GachaPage })));
-const RoulettePage = lazy(() => import("./pages/RoulettePage").then((m) => ({ default: m.RoulettePage })));
-const BattlesPage = lazy(() => import("./pages/BattlesPage").then((m) => ({ default: m.BattlesPage })));
-const UpgradePage = lazy(() => import("./pages/UpgradePage").then((m) => ({ default: m.UpgradePage })));
-const BonusPage = lazy(() => import("./pages/BonusPage").then((m) => ({ default: m.BonusPage })));
-const InventoryPage = lazy(() => import("./pages/InventoryPage").then((m) => ({ default: m.InventoryPage })));
-const MemoriesPage = lazy(() => import("./pages/MemoriesPage").then((m) => ({ default: m.MemoriesPage })));
-const ChatPage = lazy(() => import("./pages/ChatPage").then((m) => ({ default: m.ChatPage })));
-const MusicPage = lazy(() => import("./pages/MusicPage").then((m) => ({ default: m.MusicPage })));
-const BuildersPage = lazy(() => import("./pages/BuildersPage").then((m) => ({ default: m.BuildersPage })));
-const ProfilePage = lazy(() => import("./pages/ProfilePage").then((m) => ({ default: m.ProfilePage })));
-const AdminPage = lazy(() => import("./pages/AdminPage").then((m) => ({ default: m.AdminPage })));
+const PetChatbot = lazy(() =>
+  import("./components/PetChatbot").then((m) => ({ default: m.PetChatbot })),
+);
+
+const LandingPage = lazy(routeLoaders.landing);
+const LoginPage = lazy(routeLoaders.login);
+const GachaPage = lazy(routeLoaders.gacha);
+const RoulettePage = lazy(routeLoaders.roulette);
+const BattlesPage = lazy(routeLoaders.battles);
+const UpgradePage = lazy(routeLoaders.upgrade);
+const BonusPage = lazy(routeLoaders.bonus);
+const InventoryPage = lazy(routeLoaders.inventory);
+const MemoriesPage = lazy(routeLoaders.memories);
+const ChatPage = lazy(routeLoaders.chat);
+const MusicPage = lazy(routeLoaders.music);
+const BuildersPage = lazy(routeLoaders.builders);
+const ProfilePage = lazy(routeLoaders.profile);
+const AdminPage = lazy(routeLoaders.admin);
+
+function RouteSkeleton() {
+  return (
+    <main className="page jv-route-loading" id="main" aria-busy="true" aria-label="Đang tải trang">
+      <div className="jv-skeleton-bar" style={{ width: "38%", height: 28 }} />
+      <div className="jv-skeleton-bar" style={{ width: "68%" }} />
+      <div className="jv-skeleton-bar" style={{ width: "100%", height: 180, borderRadius: 16 }} />
+    </main>
+  );
+}
 
 export function App() {
   return (
@@ -34,13 +47,7 @@ export function App() {
           </a>
           <LiveDropsStrip />
           <SiteHeader />
-          <Suspense
-            fallback={
-              <main className="page" style={{ padding: "56px 20px", textAlign: "center", opacity: 0.7 }}>
-                Đang tải…
-              </main>
-            }
-          >
+          <Suspense fallback={<RouteSkeleton />}>
             <Routes>
               <Route path="/" element={<LandingPage />} />
               <Route path="/login" element={<LoginPage />} />
@@ -62,9 +69,10 @@ export function App() {
             </Routes>
           </Suspense>
           <GlobalMusicPlayer />
-          <PetChatbot />
+          <Suspense fallback={null}>
+            <PetChatbot />
+          </Suspense>
           <SiteFooter />
-          <IntroOverlay />
         </BrowserRouter>
       </MusicProvider>
     </AppProvider>
@@ -72,4 +80,3 @@ export function App() {
 }
 
 export default App;
-

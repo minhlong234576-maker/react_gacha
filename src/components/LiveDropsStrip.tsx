@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { useApp } from "../context/AppContext";
 import { DropItem, getRarityIcon } from "../data/jellyvale";
 
-function DropCard({ drop }: { drop: DropItem }) {
+const DropCard = memo(function DropCard({ drop }: { drop: DropItem }) {
   return (
     <div role="listitem">
       <article
@@ -14,7 +14,14 @@ function DropCard({ drop }: { drop: DropItem }) {
           } as React.CSSProperties
         }
       >
-        <img src={getRarityIcon(drop.rarity, drop.image)} alt="" loading="lazy" />
+        <img
+          src={getRarityIcon(drop.rarity, drop.image)}
+          alt=""
+          width={36}
+          height={36}
+          loading="lazy"
+          decoding="async"
+        />
         <div>
           <div className="name" title={drop.name}>
             {drop.name}
@@ -28,9 +35,9 @@ function DropCard({ drop }: { drop: DropItem }) {
       </article>
     </div>
   );
-}
+});
 
-export function LiveDropsStrip() {
+export const LiveDropsStrip = memo(function LiveDropsStrip() {
   const { drops, bestDrop } = useApp();
   const [paused, setPaused] = useState<boolean>(() => {
     try {
@@ -52,6 +59,8 @@ export function LiveDropsStrip() {
     });
   };
 
+  if (drops.length === 0 && !bestDrop) return null;
+
   return (
     <div
       id="live-drops"
@@ -64,12 +73,18 @@ export function LiveDropsStrip() {
           className="live-best"
           style={
             {
-              "--rarity": bestDrop.color || "#fbbf24",
-              borderColor: bestDrop.color || "#fbbf24",
+              "--rarity": bestDrop.color || "#ec4899",
+              borderColor: bestDrop.color || "#ec4899",
             } as React.CSSProperties
           }
         >
-          <img src={getRarityIcon(bestDrop.rarity, bestDrop.image)} alt="" />
+          <img
+            src={getRarityIcon(bestDrop.rarity, bestDrop.image)}
+            alt=""
+            width={40}
+            height={40}
+            decoding="async"
+          />
           <div className="live-best-copy">
             <span className="live-kicker">
               <i /> Best hôm nay
@@ -111,5 +126,4 @@ export function LiveDropsStrip() {
       </button>
     </div>
   );
-}
-
+});

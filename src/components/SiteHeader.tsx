@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useApp } from "../context/AppContext";
 import { formatCoin } from "../data/jellyvale";
+import { prefetchRoute } from "../routeLoaders";
 
 export function SiteHeader() {
   const { user, inventory, theme, toggleTheme, logout } = useApp();
@@ -88,6 +89,8 @@ export function SiteHeader() {
                 <Link
                   className={`nav-link ${isLocked ? "is-locked" : ""} ${location.pathname === "/gacha" || location.pathname.startsWith("/case/") ? "on" : ""}`}
                   to={featureHref("/gacha")}
+                  onPointerEnter={() => prefetchRoute("/gacha")}
+                  onFocus={() => prefetchRoute("/gacha")}
                   title={isLocked ? "Cần đăng nhập để dùng" : undefined}
                 >
                   Rương
@@ -97,6 +100,8 @@ export function SiteHeader() {
                 <Link
                   className={`nav-link ${isLocked ? "is-locked" : ""} ${location.pathname === "/roulette" ? "on" : ""}`}
                   to={featureHref("/roulette")}
+                  onPointerEnter={() => prefetchRoute("/roulette")}
+                  onFocus={() => prefetchRoute("/roulette")}
                   title={isLocked ? "Cần đăng nhập để dùng" : undefined}
                 >
                   Roulette
@@ -106,6 +111,8 @@ export function SiteHeader() {
                 <Link
                   className={`nav-link ${isLocked ? "is-locked" : ""} ${location.pathname === "/battles" ? "on" : ""}`}
                   to={featureHref("/battles")}
+                  onPointerEnter={() => prefetchRoute("/battles")}
+                  onFocus={() => prefetchRoute("/battles")}
                   title={isLocked ? "Cần đăng nhập để dùng" : undefined}
                 >
                   Battle
@@ -115,6 +122,8 @@ export function SiteHeader() {
                 <Link
                   className={`nav-link ${isLocked ? "is-locked" : ""} ${location.pathname === "/upgrade" ? "on" : ""}`}
                   to={featureHref("/upgrade")}
+                  onPointerEnter={() => prefetchRoute("/upgrade")}
+                  onFocus={() => prefetchRoute("/upgrade")}
                   title={isLocked ? "Cần đăng nhập để dùng" : undefined}
                 >
                   Nâng cấp
@@ -124,6 +133,8 @@ export function SiteHeader() {
                 <Link
                   className={`nav-link ${isLocked ? "is-locked" : ""} ${location.pathname === "/bonus" ? "on" : ""}`}
                   to={featureHref("/bonus")}
+                  onPointerEnter={() => prefetchRoute("/bonus")}
+                  onFocus={() => prefetchRoute("/bonus")}
                   title={isLocked ? "Cần đăng nhập để dùng" : undefined}
                 >
                   Bonus
@@ -133,6 +144,8 @@ export function SiteHeader() {
                 <Link
                   className={`nav-link ${isLocked ? "is-locked" : ""} ${location.pathname === "/inventory" ? "on" : ""}`}
                   to={featureHref("/inventory")}
+                  onPointerEnter={() => prefetchRoute("/inventory")}
+                  onFocus={() => prefetchRoute("/inventory")}
                   title={isLocked ? "Cần đăng nhập để dùng" : undefined}
                 >
                   Túi đồ
@@ -161,6 +174,8 @@ export function SiteHeader() {
                 <Link
                   className={`nav-link ${location.pathname === "/music" ? "on" : ""}`}
                   to="/music"
+                  onPointerEnter={() => prefetchRoute("/music")}
+                  onFocus={() => prefetchRoute("/music")}
                 >
                   🎵 Nghe nhạc
                 </Link>
@@ -169,6 +184,8 @@ export function SiteHeader() {
                 <Link
                   className={`nav-link ${location.pathname === "/builders" ? "on" : ""}`}
                   to="/builders"
+                  onPointerEnter={() => prefetchRoute("/builders")}
+                  onFocus={() => prefetchRoute("/builders")}
                 >
                   🏗️ Build kiến trúc
                 </Link>
@@ -177,6 +194,8 @@ export function SiteHeader() {
                 <Link
                   className={`nav-link ${location.pathname === "/memories" ? "on" : ""}`}
                   to="/memories"
+                  onPointerEnter={() => prefetchRoute("/memories")}
+                  onFocus={() => prefetchRoute("/memories")}
                 >
                   📸 Kỷ niệm
                 </Link>
@@ -185,8 +204,11 @@ export function SiteHeader() {
           </div>
 
           <Link
-            className={`nav-link ${location.pathname.startsWith("/chat") ? "on" : ""}`}
-            to="/chat"
+            className={`nav-link ${isLocked ? "is-locked" : ""} ${location.pathname.startsWith("/chat") ? "on" : ""}`}
+            to={featureHref("/chat")}
+            onPointerEnter={() => prefetchRoute("/chat")}
+            onFocus={() => prefetchRoute("/chat")}
+            title={isLocked ? "Cần đăng nhập để vào Chat" : undefined}
           >
             Chat
           </Link>
@@ -194,6 +216,8 @@ export function SiteHeader() {
           <Link
             className={`nav-link ${location.pathname.startsWith("/profile") ? "on" : ""}`}
             to="/profile"
+            onPointerEnter={() => prefetchRoute("/profile")}
+            onFocus={() => prefetchRoute("/profile")}
           >
             Hồ sơ
           </Link>
@@ -202,7 +226,9 @@ export function SiteHeader() {
             <Link
               className={`nav-link ${location.pathname === "/admin" ? "on" : ""}`}
               to="/admin"
-              style={{ color: "#ef4444", fontWeight: 700 }}
+              onPointerEnter={() => prefetchRoute("/admin")}
+              onFocus={() => prefetchRoute("/admin")}
+              style={{ color: "hsl(var(--negative))", fontWeight: 700 }}
             >
               Quản trị
             </Link>
@@ -215,13 +241,20 @@ export function SiteHeader() {
             className="theme-btn"
             type="button"
             onClick={toggleTheme}
-            title="Đổi giao diện Sáng / Tối"
+            title={
+              theme === "dark"
+                ? "Đang dùng Đen Tím · Bấm chuyển sang Trắng Hồng"
+                : "Đang dùng Trắng Hồng · Bấm chuyển sang Đen Tím"
+            }
             aria-label={
-              theme === "dark" ? "Chuyển sang giao diện sáng" : "Chuyển sang giao diện tối"
+              theme === "dark"
+                ? "Chuyển sang giao diện Trắng Hồng"
+                : "Chuyển sang giao diện Đen Tím"
             }
             aria-pressed={theme === "dark"}
           >
-            {theme === "dark" ? "🌙" : "☀️"}
+            <span aria-hidden="true">{theme === "dark" ? "🌌" : "🌸"}</span>
+            <span>{theme === "dark" ? "Đen Tím" : "Trắng Hồng"}</span>
           </button>
 
           {user ? (

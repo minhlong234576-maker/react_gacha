@@ -85,7 +85,7 @@ function createConnection() {
       rarity TEXT NOT NULL,
       color TEXT NOT NULL,
       value INTEGER NOT NULL,
-      case_id TEXT NOT NULL REFERENCES cases(id),
+      case_id TEXT NOT NULL DEFAULT '',
       obtained_at INTEGER NOT NULL
     );
 
@@ -346,14 +346,60 @@ function createConnection() {
   if (!musicCols.has("lyrics")) {
     db.exec(`ALTER TABLE music_tracks ADD COLUMN lyrics TEXT NOT NULL DEFAULT ''`);
   }
+
+  // Migrate legacy inventory table if case_id still has a blocking FK to cases(id)
+  const invFks = db.prepare("PRAGMA foreign_key_list(inventory)").all();
+  if (invFks.some((fk) => fk.table === "cases")) {
+    db.exec("PRAGMA foreign_keys = OFF");
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec(`
+        CREATE TABLE inventory_v2 (
+          uid TEXT PRIMARY KEY,
+          username TEXT NOT NULL REFERENCES players(username) ON DELETE CASCADE,
+          item_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          rarity TEXT NOT NULL,
+          color TEXT NOT NULL,
+          value INTEGER NOT NULL,
+          case_id TEXT NOT NULL DEFAULT '',
+          obtained_at INTEGER NOT NULL
+        );
+        INSERT INTO inventory_v2 (uid, username, item_id, name, rarity, color, value, case_id, obtained_at)
+        SELECT uid, username, item_id, name, rarity, color, value, COALESCE(case_id, ''), obtained_at FROM inventory;
+        DROP TABLE inventory;
+        ALTER TABLE inventory_v2 RENAME TO inventory;
+        CREATE INDEX IF NOT EXISTS idx_inventory_user ON inventory(username, obtained_at DESC);
+      `);
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    } finally {
+      db.exec("PRAGMA foreign_keys = ON");
+    }
+  }
+
   return db;
 }
 
 export const db = createConnection();
 
 export function seedIfEmpty() {
+  const seededFlag = db
+    .prepare(
+      "SELECT value FROM meta_flags WHERE key IN ('cases_initial_seeded', 'cases_rebalanced_v2', 'cases_rebalanced_v3') LIMIT 1",
+    )
+    .get();
   const countRow = db.prepare("SELECT COUNT(*) AS cnt FROM cases").get();
-  if (countRow.cnt > 0) return false;
+  if (seededFlag || countRow.cnt > 0) {
+    if (!seededFlag) {
+      db.prepare(
+        "INSERT OR REPLACE INTO meta_flags (key, value) VALUES ('cases_initial_seeded', ?)",
+      ).run(String(Date.now()));
+    }
+    return false;
+  }
 
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -419,9 +465,14 @@ export function seedIfEmpty() {
       VALUES ('Steve', ?, 250000, 0, ?)
     `).run(hashPassword("demo"), Date.now());
 
+    db.prepare(
+      "INSERT OR REPLACE INTO meta_flags (key, value) VALUES ('cases_initial_seeded', ?)",
+    ).run(String(Date.now()));
+
     db.exec("COMMIT");
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     invalidateCasesCache();
+    invalidateDropsCache();
     return true;
   } catch (err) {
     db.exec("ROLLBACK");
@@ -456,7 +507,7 @@ function secureRandomFloat() {
 export function rollWeighted(pool) {
   const valid = (pool || []).filter((item) => Number(item?.chance) > 0);
   if (!valid.length) {
-    throw new ApiError(400, "EMPTY_POOL", "Rương hiện chưa có vật phẩm hợp lệ để mở.");
+    throw new ApiError(400, "EMPTY_POOL", "Rương hiện đang trống — chưa có vật phẩm để mở.");
   }
   const total = valid.reduce((s, x) => s + Number(x.chance), 0);
   let r = secureRandomFloat() * total;
@@ -547,23 +598,39 @@ export function getCases() {
   return casesCache;
 }
 
+let dropsCache = null;
+
+export function invalidateDropsCache() {
+  dropsCache = null;
+}
+
 export function getDrops() {
+  if (dropsCache) return dropsCache;
   const drops = db
     .prepare("SELECT * FROM drops ORDER BY id DESC LIMIT 30")
     .all();
   const best =
     db.prepare("SELECT * FROM drops ORDER BY value DESC, id DESC LIMIT 1").get() ||
     null;
-  return { drops, best };
+  dropsCache = { drops, best };
+  return dropsCache;
+}
+
+function findPlayerRow(rawUsername) {
+  const clean = String(rawUsername || "").trim();
+  if (!clean) return null;
+  return db.prepare("SELECT * FROM players WHERE LOWER(username) = LOWER(?)").get(clean) || null;
 }
 
 export function getPlayerInventory(username) {
+  const clean = String(username || "").trim();
+  if (!clean) return [];
   return db
     .prepare(
       `SELECT uid, item_id, name, rarity, color, value, case_id, obtained_at AS obtainedAt
-       FROM inventory WHERE username = ? ORDER BY obtained_at DESC`,
+       FROM inventory WHERE LOWER(username) = LOWER(?) ORDER BY obtained_at DESC`,
     )
-    .all(username);
+    .all(clean);
 }
 
 export function loginOrCreatePlayer(username, password) {
@@ -654,21 +721,23 @@ export function syncPlayerFromRemote(username, remoteBalance, roleInfo) {
   const groupsJson = JSON.stringify(roleInfo?.groups?.length ? roleInfo.groups : ["default"]);
 
   return withTransaction(() => {
-    const existing = db.prepare("SELECT * FROM players WHERE username = ?").get(clean);
+    const existing = findPlayerRow(clean);
+    let targetUsername = clean;
     if (!existing) {
       db.prepare(
         `INSERT INTO players (username, password_hash, balance, last_bonus_at, role, is_op, groups_json, created_at)
          VALUES (?, 'pikamc-authme', ?, 0, ?, ?, ?, ?)`,
       ).run(clean, bal, role, isOp, groupsJson, Date.now());
     } else {
+      targetUsername = existing.username;
       db.prepare(
         "UPDATE players SET balance = ?, role = ?, is_op = ?, groups_json = ? WHERE username = ?",
-      ).run(bal, role, isOp, groupsJson, clean);
+      ).run(bal, role, isOp, groupsJson, targetUsername);
     }
-    const updated = db.prepare("SELECT * FROM players WHERE username = ?").get(clean);
+    const updated = db.prepare("SELECT * FROM players WHERE username = ?").get(targetUsername);
     return {
       user: formatPlayerRow(updated),
-      inventory: getPlayerInventory(clean),
+      inventory: getPlayerInventory(targetUsername),
     };
   });
 }
@@ -1013,12 +1082,9 @@ export function setAllCasesRtpTx(targetRtpPercent, mode = "rebalance_chances") {
 
 export function removeItemFromCaseTx(caseId, itemId) {
   return withTransaction(() => {
-    const countRow = db
-      .prepare("SELECT COUNT(*) AS cnt FROM case_items WHERE case_id = ?")
-      .get(caseId);
-    if (Number(countRow?.cnt || 0) <= 1) {
-      throw new ApiError(400, "MIN_ONE_ITEM", "Mỗi rương phải giữ lại ít nhất 1 vật phẩm.");
-    }
+    const chest = db.prepare("SELECT id FROM cases WHERE id = ?").get(caseId);
+    if (!chest) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy rương.");
+
     const res = db
       .prepare("DELETE FROM case_items WHERE case_id = ? AND item_id = ?")
       .run(caseId, itemId);
@@ -1028,6 +1094,64 @@ export function removeItemFromCaseTx(caseId, itemId) {
     db.prepare(
       "UPDATE cases SET item_count = (SELECT COUNT(*) FROM case_items WHERE case_id = ?) WHERE id = ?",
     ).run(caseId, caseId);
+    invalidateCasesCache();
+    return getCases();
+  });
+}
+
+export function clearCaseItemsTx(caseId) {
+  const cleanId = String(caseId || "").trim();
+  if (!cleanId) throw new ApiError(400, "VALIDATION_ERROR", "Thiếu mã rương.");
+
+  return withTransaction(() => {
+    const chest = db.prepare("SELECT id FROM cases WHERE id = ?").get(cleanId);
+    if (!chest) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy rương.");
+
+    db.prepare("DELETE FROM case_items WHERE case_id = ?").run(cleanId);
+    db.prepare("UPDATE cases SET item_count = 0 WHERE id = ?").run(cleanId);
+    invalidateCasesCache();
+    return getCases();
+  });
+}
+
+export function normalizeCaseChancesTx(caseId) {
+  const cleanId = String(caseId || "").trim();
+  if (!cleanId) throw new ApiError(400, "VALIDATION_ERROR", "Thiếu mã rương.");
+
+  return withTransaction(() => {
+    const chest = db.prepare("SELECT id FROM cases WHERE id = ?").get(cleanId);
+    if (!chest) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy rương.");
+
+    const items = db
+      .prepare("SELECT id, chance FROM case_items WHERE case_id = ? ORDER BY id ASC")
+      .all(cleanId);
+    if (!items.length) {
+      throw new ApiError(400, "EMPTY_POOL", "Rương đang trống, chưa có vật phẩm để chuẩn hóa tỉ lệ.");
+    }
+
+    const weights = items.map((it) => Math.max(0.001, Number(it.chance || 1)));
+    const total = weights.reduce((s, w) => s + w, 0) || 1;
+    const rounded = weights.map((w) => {
+      const pct = (w / total) * 100;
+      if (pct >= 1) return Math.round(pct * 100) / 100;
+      if (pct >= 0.01) return Math.round(pct * 1000) / 1000;
+      return Math.max(0.001, Math.round(pct * 10000) / 10000);
+    });
+
+    let maxIdx = 0;
+    for (let i = 1; i < rounded.length; i += 1) {
+      if (rounded[i] > rounded[maxIdx]) maxIdx = i;
+    }
+    const otherSum = rounded.reduce((s, x, idx) => (idx === maxIdx ? s : s + x), 0);
+    if (otherSum < 99.999) {
+      rounded[maxIdx] = Math.max(0.001, Math.round((100 - otherSum) * 1000) / 1000);
+    }
+
+    const stmt = db.prepare("UPDATE case_items SET chance = ? WHERE id = ?");
+    for (let i = 0; i < items.length; i += 1) {
+      stmt.run(rounded[i], items[i].id);
+    }
+
     invalidateCasesCache();
     return getCases();
   });
@@ -1087,22 +1211,13 @@ export function createCaseTx(input) {
   }
 
   const init = input?.initialItem;
-  let initialItem;
-  if (init && String(init.item_id || "").trim()) {
-    initialItem = normalizeCaseItemInput(init, {
-      defaultRarity: "milspec",
-      fallbackNameToId: true,
-    });
-  } else {
-    initialItem = {
-      item_id: `${id.replace(/-/g, "_")}_item_1`,
-      name: `Vật phẩm ${name}`,
-      rarity: "milspec",
-      color: RARITY_COLOR_MAP.milspec,
-      value: Math.max(1000, Math.round(price * 0.9)),
-      chance: 100,
-    };
-  }
+  const initialItem =
+    init && String(init.item_id || "").trim()
+      ? normalizeCaseItemInput(init, {
+          defaultRarity: "milspec",
+          fallbackNameToId: true,
+        })
+      : null;
 
   return withTransaction(() => {
     const dup = db.prepare("SELECT id FROM cases WHERE id = ?").get(id);
@@ -1111,13 +1226,15 @@ export function createCaseTx(input) {
     }
     const maxSortRow = db.prepare("SELECT COALESCE(MAX(sort_order), -1) AS max_sort FROM cases").get();
     const sortOrder = Number(maxSortRow?.max_sort ?? -1) + 1;
+    const initCount = initialItem ? 1 : 0;
 
     db.prepare(
       `INSERT INTO cases (id, name, item_count, price, price_fmt, accent, chest_variant, image, theme_tag, description, sort_order)
-       VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       name,
+      initCount,
       price,
       formatCoin(price),
       accent,
@@ -1128,18 +1245,20 @@ export function createCaseTx(input) {
       sortOrder,
     );
 
-    db.prepare(
-      `INSERT INTO case_items (case_id, item_id, name, rarity, color, value, chance, image)
-       VALUES (?, ?, ?, ?, ?, ?, ?, '/static/items/_placeholder.svg')`,
-    ).run(
-      id,
-      initialItem.item_id,
-      initialItem.name,
-      initialItem.rarity,
-      initialItem.color,
-      initialItem.value,
-      initialItem.chance,
-    );
+    if (initialItem) {
+      db.prepare(
+        `INSERT INTO case_items (case_id, item_id, name, rarity, color, value, chance, image)
+         VALUES (?, ?, ?, ?, ?, ?, ?, '/static/items/_placeholder.svg')`,
+      ).run(
+        id,
+        initialItem.item_id,
+        initialItem.name,
+        initialItem.rarity,
+        initialItem.color,
+        initialItem.value,
+        initialItem.chance,
+      );
+    }
 
     invalidateCasesCache();
     return { createdId: id, cases: getCases() };
@@ -1154,23 +1273,13 @@ export function deleteCaseTx(caseId) {
     const existing = db.prepare("SELECT id FROM cases WHERE id = ?").get(id);
     if (!existing) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy rương.");
 
-    const totalRow = db.prepare("SELECT COUNT(*) AS cnt FROM cases").get();
-    if (Number(totalRow?.cnt || 0) <= 1) {
-      throw new ApiError(400, "MIN_ONE_CASE", "Hệ thống phải giữ lại ít nhất 1 rương.");
-    }
-
-    const invRow = db.prepare("SELECT COUNT(*) AS cnt FROM inventory WHERE case_id = ?").get(id);
-    if (Number(invRow?.cnt || 0) > 0) {
-      throw new ApiError(
-        409,
-        "CASE_IN_USE",
-        "Không thể xóa rương vì vẫn còn vật phẩm của rương này trong túi người chơi.",
-      );
-    }
-
+    db.prepare(
+      "INSERT OR REPLACE INTO meta_flags (key, value) VALUES ('cases_initial_seeded', ?)",
+    ).run(String(Date.now()));
     db.prepare("DELETE FROM drops WHERE case_id = ?").run(id);
     db.prepare("DELETE FROM cases WHERE id = ?").run(id);
     invalidateCasesCache();
+    invalidateDropsCache();
     return getCases();
   });
 }
@@ -1186,38 +1295,66 @@ export function getAdminAuditLogs() {
   return db.prepare("SELECT * FROM admin_audit_logs ORDER BY id DESC LIMIT 30").all();
 }
 
-export function withdrawInventoryTx(username, uid) {
+export function claimInventoryForWithdrawTx(username, uid) {
+  const cleanUid = String(uid || "").trim();
+  if (!cleanUid) throw new ApiError(400, "VALIDATION_ERROR", "Thiếu mã vật phẩm cần rút.");
   return withTransaction(() => {
+    const player = findPlayerRow(username);
+    if (!player) throw new ApiError(401, "UNAUTHORIZED", "Bạn cần đăng nhập.");
     const item = db
-      .prepare("SELECT * FROM inventory WHERE uid = ? AND username = ?")
-      .get(uid, username);
+      .prepare("SELECT * FROM inventory WHERE uid = ? AND LOWER(username) = LOWER(?)")
+      .get(cleanUid, player.username);
     if (!item) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy vật phẩm trong túi.");
-    db.prepare("DELETE FROM inventory WHERE uid = ?").run(uid);
-    return {
-      withdrawnItem: item,
-      ...getPlayerState(username),
-    };
+    db.prepare("DELETE FROM inventory WHERE uid = ?").run(cleanUid);
+    return item;
   });
 }
 
+export function restoreWithdrawnInventoryTx(item) {
+  if (!item?.uid || !item?.username) return;
+  withTransaction(() => {
+    const player = findPlayerRow(item.username);
+    if (!player) return;
+    db.prepare(
+      `INSERT OR IGNORE INTO inventory (uid, username, item_id, name, rarity, color, value, case_id, obtained_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      item.uid,
+      player.username,
+      item.item_id,
+      item.name,
+      item.rarity,
+      item.color,
+      item.value,
+      item.case_id || "",
+      item.obtained_at || Date.now(),
+    );
+  });
+}
+
+export function withdrawInventoryTx(username, uid) {
+  const claimed = claimInventoryForWithdrawTx(username, uid);
+  return {
+    withdrawnItem: claimed,
+    ...getPlayerState(claimed.username),
+  };
+}
+
 export function hasLocalPlayer(username) {
-  const clean = String(username || "").trim();
-  if (!clean) return false;
-  return Boolean(db.prepare("SELECT 1 FROM players WHERE username = ?").get(clean));
+  return Boolean(findPlayerRow(username));
 }
 
 export function getPlayerState(username) {
-  const player = db.prepare("SELECT * FROM players WHERE username = ?").get(username);
+  const player = findPlayerRow(username);
   if (!player) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy người chơi.");
-  return { user: formatPlayerRow(player), inventory: getPlayerInventory(username) };
+  return { user: formatPlayerRow(player), inventory: getPlayerInventory(player.username) };
 }
 
 export function openCaseTx(username, caseId) {
   return withTransaction(() => {
-    const player = db
-      .prepare("SELECT username, balance, last_bonus_at FROM players WHERE username = ?")
-      .get(username);
+    const player = findPlayerRow(username);
     if (!player) throw new ApiError(401, "UNAUTHORIZED", "Bạn cần đăng nhập.");
+    const canonicalUser = player.username;
 
     const chest = db.prepare("SELECT * FROM cases WHERE id = ?").get(caseId);
     if (!chest) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy rương.");
@@ -1240,12 +1377,12 @@ export function openCaseTx(username, caseId) {
 
     db.prepare("UPDATE players SET balance = ? WHERE username = ?").run(
       nextBalance,
-      username,
+      canonicalUser,
     );
     db.prepare(
       `INSERT INTO inventory (uid, username, item_id, name, rarity, color, value, case_id, obtained_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(uid, username, won.item_id, won.name, won.rarity, won.color, won.value, caseId, now);
+    ).run(uid, canonicalUser, won.item_id, won.name, won.rarity, won.color, won.value, caseId, now);
 
     const dropRes = db
       .prepare(
@@ -1253,7 +1390,7 @@ export function openCaseTx(username, caseId) {
          VALUES (?, 0, ?, ?, ?, ?, ?, '/static/items/_placeholder.svg', ?, ?, ?)`,
       )
       .run(
-        username,
+        canonicalUser,
         won.item_id,
         won.name,
         won.rarity,
@@ -1264,9 +1401,11 @@ export function openCaseTx(username, caseId) {
         formatCoin(won.value),
       );
 
-    const updatedPlayer = db.prepare("SELECT * FROM players WHERE username = ?").get(username);
+    invalidateDropsCache();
+    const updatedPlayer = db.prepare("SELECT * FROM players WHERE username = ?").get(canonicalUser);
     return {
       user: formatPlayerRow(updatedPlayer),
+      priceCharged: chest.price,
       wonItem: {
         item_id: won.item_id,
         name: won.name,
@@ -1293,33 +1432,37 @@ export function openCaseTx(username, caseId) {
 
 export function sellInventoryTx(username, uid) {
   return withTransaction(() => {
+    const player = findPlayerRow(username);
+    if (!player) throw new ApiError(401, "UNAUTHORIZED", "Bạn cần đăng nhập.");
     const item = db
-      .prepare("SELECT * FROM inventory WHERE uid = ? AND username = ?")
-      .get(uid, username);
+      .prepare("SELECT * FROM inventory WHERE uid = ? AND LOWER(username) = LOWER(?)")
+      .get(uid, player.username);
     if (!item) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy vật phẩm trong túi.");
 
     db.prepare("DELETE FROM inventory WHERE uid = ?").run(uid);
     db.prepare("UPDATE players SET balance = balance + ? WHERE username = ?").run(
       item.value,
-      username,
+      player.username,
     );
-    return getPlayerState(username);
+    return { soldValue: item.value, ...getPlayerState(player.username) };
   });
 }
 
 export function sellAllInventoryTx(username) {
   return withTransaction(() => {
+    const player = findPlayerRow(username);
+    if (!player) throw new ApiError(401, "UNAUTHORIZED", "Bạn cần đăng nhập.");
     const items = db
-      .prepare("SELECT uid, value FROM inventory WHERE username = ?")
-      .all(username);
-    if (!items.length) return { totalSold: 0, ...getPlayerState(username) };
+      .prepare("SELECT uid, value FROM inventory WHERE LOWER(username) = LOWER(?)")
+      .all(player.username);
+    if (!items.length) return { totalSold: 0, ...getPlayerState(player.username) };
     const totalSold = items.reduce((s, i) => s + Number(i.value || 0), 0);
-    db.prepare("DELETE FROM inventory WHERE username = ?").run(username);
+    db.prepare("DELETE FROM inventory WHERE LOWER(username) = LOWER(?)").run(player.username);
     db.prepare("UPDATE players SET balance = balance + ? WHERE username = ?").run(
       totalSold,
-      username,
+      player.username,
     );
-    return { totalSold, ...getPlayerState(username) };
+    return { totalSold, ...getPlayerState(player.username) };
   });
 }
 
@@ -1332,9 +1475,7 @@ export function spinRouletteTx(username, side, bet) {
   }
 
   return withTransaction(() => {
-    const player = db
-      .prepare("SELECT username, balance, last_bonus_at FROM players WHERE username = ?")
-      .get(username);
+    const player = findPlayerRow(username);
     if (!player) throw new ApiError(401, "UNAUTHORIZED", "Bạn cần đăng nhập.");
     if (player.balance < amount) {
       throw new ApiError(400, "INSUFFICIENT_BALANCE", "Số dư Coin không đủ.");
@@ -1354,13 +1495,13 @@ export function spinRouletteTx(username, side, bet) {
     const nextBalance = player.balance - amount + payout;
     const commitHash = crypto.randomBytes(8).toString("hex");
 
-    db.prepare("UPDATE players SET balance = ? WHERE username = ?").run(nextBalance, username);
+    db.prepare("UPDATE players SET balance = ? WHERE username = ?").run(nextBalance, player.username);
     db.prepare(
       `INSERT INTO roulette_rounds (username, bet_side, bet_amount, result_side, payout, commit_hash, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).run(username, side, amount, resultSide, payout, commitHash, Date.now());
+    ).run(player.username, side, amount, resultSide, payout, commitHash, Date.now());
 
-    const updatedPlayer = db.prepare("SELECT * FROM players WHERE username = ?").get(username);
+    const updatedPlayer = db.prepare("SELECT * FROM players WHERE username = ?").get(player.username);
     return {
       user: formatPlayerRow(updatedPlayer),
       resultSide,
@@ -1372,10 +1513,9 @@ export function spinRouletteTx(username, side, bet) {
 
 export function playBattleTx(username, caseId, botName) {
   return withTransaction(() => {
-    const player = db
-      .prepare("SELECT username, balance, last_bonus_at FROM players WHERE username = ?")
-      .get(username);
+    const player = findPlayerRow(username);
     if (!player) throw new ApiError(401, "UNAUTHORIZED", "Bạn cần đăng nhập.");
+    const canonicalUser = player.username;
     const chest = db.prepare("SELECT * FROM cases WHERE id = ?").get(caseId);
     if (!chest) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy rương.");
     if (player.balance < chest.price) {
@@ -1394,7 +1534,7 @@ export function playBattleTx(username, caseId, botName) {
     const now = Date.now();
     const nextBalance = player.balance - chest.price;
 
-    db.prepare("UPDATE players SET balance = ? WHERE username = ?").run(nextBalance, username);
+    db.prepare("UPDATE players SET balance = ? WHERE username = ?").run(nextBalance, canonicalUser);
 
     const insertInv = db.prepare(
       `INSERT INTO inventory (uid, username, item_id, name, rarity, color, value, case_id, obtained_at)
@@ -1408,10 +1548,10 @@ export function playBattleTx(username, caseId, botName) {
     if (won) {
       for (const item of [playerItem, botItem]) {
         const uid = `${item.item_id}_${now}_${crypto.randomBytes(3).toString("hex")}`;
-        insertInv.run(uid, username, item.item_id, item.name, item.rarity, item.color, item.value, caseId, now);
+        insertInv.run(uid, canonicalUser, item.item_id, item.name, item.rarity, item.color, item.value, caseId, now);
       }
       insertDrop.run(
-        username,
+        canonicalUser,
         0,
         playerItem.item_id,
         playerItem.name,
@@ -1437,10 +1577,12 @@ export function playBattleTx(username, caseId, botName) {
       );
     }
 
-    const updatedPlayer = db.prepare("SELECT * FROM players WHERE username = ?").get(username);
+    invalidateDropsCache();
+    const updatedPlayer = db.prepare("SELECT * FROM players WHERE username = ?").get(canonicalUser);
     return {
       user: formatPlayerRow(updatedPlayer),
-      inventory: getPlayerInventory(username),
+      priceCharged: chest.price,
+      inventory: getPlayerInventory(canonicalUser),
       playerItem,
       botItem,
       won,
@@ -1464,16 +1606,26 @@ export function upgradeItemsTx(username, uids, targetItemId) {
   }
 
   return withTransaction(() => {
+    const player = findPlayerRow(username);
+    if (!player) throw new ApiError(401, "UNAUTHORIZED", "Bạn cần đăng nhập.");
+    const canonicalUser = player.username;
     const placeholders = cleanUids.map(() => "?").join(",");
     const selected = db
-      .prepare(`SELECT * FROM inventory WHERE username = ? AND uid IN (${placeholders})`)
-      .all(username, ...cleanUids);
+      .prepare(`SELECT * FROM inventory WHERE LOWER(username) = LOWER(?) AND uid IN (${placeholders})`)
+      .all(canonicalUser, ...cleanUids);
     if (selected.length !== 2) {
       throw new ApiError(404, "NOT_FOUND", "Không tìm thấy đủ 2 vật phẩm trong túi.");
     }
 
     const target = db
-      .prepare("SELECT * FROM case_items WHERE item_id = ? LIMIT 1")
+      .prepare(
+        `SELECT ci.*
+         FROM case_items ci
+         INNER JOIN cases c ON c.id = ci.case_id
+         WHERE ci.item_id = ?
+         ORDER BY c.sort_order ASC, ci.id ASC
+         LIMIT 1`,
+      )
       .get(cleanTargetId);
     if (!target) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy vật phẩm đích.");
     if (!Number.isFinite(target.value) || target.value <= 0) {
@@ -1491,8 +1643,8 @@ export function upgradeItemsTx(username, uids, targetItemId) {
     const success = roll < chance;
     const now = Date.now();
 
-    db.prepare(`DELETE FROM inventory WHERE username = ? AND uid IN (${placeholders})`).run(
-      username,
+    db.prepare(`DELETE FROM inventory WHERE LOWER(username) = LOWER(?) AND uid IN (${placeholders})`).run(
+      canonicalUser,
       ...cleanUids,
     );
 
@@ -1501,12 +1653,12 @@ export function upgradeItemsTx(username, uids, targetItemId) {
       db.prepare(
         `INSERT INTO inventory (uid, username, item_id, name, rarity, color, value, case_id, obtained_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(uid, username, target.item_id, target.name, target.rarity, target.color, target.value, target.case_id, now);
+      ).run(uid, canonicalUser, target.item_id, target.name, target.rarity, target.color, target.value, target.case_id, now);
       db.prepare(
         `INSERT INTO drops (player, is_bot, item_id, name, rarity, color, value, image, case_id, created_at, value_fmt)
          VALUES (?, 0, ?, ?, ?, ?, ?, '/static/items/_placeholder.svg', ?, ?, ?)`,
       ).run(
-        username,
+        canonicalUser,
         target.item_id,
         target.name,
         target.rarity,
@@ -1516,6 +1668,7 @@ export function upgradeItemsTx(username, uids, targetItemId) {
         Math.floor(now / 1000),
         formatCoin(target.value),
       );
+      invalidateDropsCache();
     }
 
     return {
@@ -1523,7 +1676,7 @@ export function upgradeItemsTx(username, uids, targetItemId) {
       roll,
       chance,
       target,
-      inventory: getPlayerInventory(username),
+      inventory: getPlayerInventory(canonicalUser),
       ...getDrops(),
     };
   });
@@ -1531,9 +1684,7 @@ export function upgradeItemsTx(username, uids, targetItemId) {
 
 export function claimBonusTx(username) {
   return withTransaction(() => {
-    const player = db
-      .prepare("SELECT username, balance, last_bonus_at FROM players WHERE username = ?")
-      .get(username);
+    const player = findPlayerRow(username);
     if (!player) throw new ApiError(401, "UNAUTHORIZED", "Bạn cần đăng nhập.");
 
     const now = Date.now();
@@ -1548,10 +1699,10 @@ export function claimBonusTx(username) {
     db.prepare("UPDATE players SET balance = ?, last_bonus_at = ? WHERE username = ?").run(
       nextBalance,
       now,
-      username,
+      player.username,
     );
 
-    const updatedPlayer = db.prepare("SELECT * FROM players WHERE username = ?").get(username);
+    const updatedPlayer = db.prepare("SELECT * FROM players WHERE username = ?").get(player.username);
     return {
       reward,
       user: formatPlayerRow(updatedPlayer),
@@ -2195,6 +2346,9 @@ function getRoomMemberUsernames(roomId) {
 }
 
 export function assertChatRoomAccess(roomId, username) {
+  if (!username) {
+    throw new ApiError(401, "UNAUTHORIZED", "Bạn cần đăng nhập để truy cập kênh chat.");
+  }
   const cleanRoomId = String(roomId || "").trim();
   const room = db.prepare("SELECT * FROM chat_rooms WHERE id = ?").get(cleanRoomId);
   if (!room) {
@@ -2202,9 +2356,6 @@ export function assertChatRoomAccess(roomId, username) {
   }
   const members = getRoomMemberUsernames(room.id);
   if (room.type !== "public") {
-    if (!username) {
-      throw new ApiError(401, "UNAUTHORIZED", "Bạn cần đăng nhập để truy cập phòng chat riêng.");
-    }
     const isMember = members.some((m) => m.toLowerCase() === username.toLowerCase());
     if (!isMember) {
       throw new ApiError(403, "FORBIDDEN", "Bạn không phải thành viên của phòng chat riêng này.");
@@ -2290,22 +2441,20 @@ function formatChatRoom(room, viewerUsername) {
 }
 
 export function listChatRoomsForUser(username) {
+  if (!username) return [];
   const publicRooms = db
     .prepare("SELECT * FROM chat_rooms WHERE type = 'public' ORDER BY updated_at DESC")
     .all();
 
-  let privateRooms = [];
-  if (username) {
-    privateRooms = db
-      .prepare(
-        `SELECT r.*
-         FROM chat_rooms r
-         INNER JOIN chat_room_members m ON m.room_id = r.id
-         WHERE LOWER(m.username) = LOWER(?) AND r.type != 'public'
-         ORDER BY r.updated_at DESC`,
-      )
-      .all(username);
-  }
+  const privateRooms = db
+    .prepare(
+      `SELECT r.*
+       FROM chat_rooms r
+       INNER JOIN chat_room_members m ON m.room_id = r.id
+       WHERE LOWER(m.username) = LOWER(?) AND r.type != 'public'
+       ORDER BY r.updated_at DESC`,
+    )
+    .all(username);
 
   const rooms = [...publicRooms, ...privateRooms];
   if (!rooms.length) return [];

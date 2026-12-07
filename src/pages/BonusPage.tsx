@@ -14,11 +14,12 @@ function formatRemaining(ms: number): string {
 }
 
 export function BonusPage() {
-  const { user, claimBonus } = useApp();
+  const { user, theme, claimBonus } = useApp();
   const [spinning, setSpinning] = useState(false);
   const [reward, setReward] = useState<number | null>(null);
   const [errMsg, setErrMsg] = useState("");
   const [now, setNow] = useState(() => Date.now());
+  const stageColor = reward !== null ? "#34d399" : theme === "dark" ? "#a855f7" : "#ec4899";
 
   const lastClaim = user?.last_bonus_at || 0;
   const remainingMs = Math.max(0, lastClaim + COOLDOWN_MS - now);
@@ -64,13 +65,13 @@ export function BonusPage() {
         <div
           className="jv-stage-3d"
           data-phase={spinning ? "opening" : reward !== null ? "revealed" : "idle"}
-          style={{ "--stage-accent": reward !== null ? "#34d399" : "#fbbf24" } as React.CSSProperties}
+          style={{ "--stage-accent": stageColor } as React.CSSProperties}
         >
           <span className="jv-3d-badge">
             <i /> Blender 3D Enchanted Crystal
           </span>
           <VoxelCrystalScene
-            color={reward !== null ? "#34d399" : "#fbbf24"}
+            color={stageColor}
             active={spinning}
             height={230}
           />

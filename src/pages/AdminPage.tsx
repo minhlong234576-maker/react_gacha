@@ -87,7 +87,7 @@ const cardStyle: React.CSSProperties = {
 };
 
 export function AdminPage() {
-  const { user, setCases } = useApp();
+  const { user, setCases, syncLiveDrops } = useApp();
   const [tab, setTab] = useState<AdminTab>("cases");
   const [data, setData] = useState<AdminOverview | null>(null);
   const [error, setError] = useState("");
@@ -99,8 +99,11 @@ export function AdminPage() {
   const [nexoSearch, setNexoSearch] = useState("");
   const [nexoPackFilter, setNexoPackFilter] = useState("all");
   const [quickPickQuery, setQuickPickQuery] = useState("");
+  const [quickPickPack, setQuickPickPack] = useState("all");
   const [selectedNexoModel, setSelectedNexoModel] = useState("");
   const [copiedKey, setCopiedKey] = useState("");
+  const [quickAddingId, setQuickAddingId] = useState("");
+  const [poolBusy, setPoolBusy] = useState(false);
 
   // Selected chest & editing state
   const [targetCaseId, setTargetCaseId] = useState("jelly-starter");
@@ -111,7 +114,7 @@ export function AdminPage() {
   const [newItemName, setNewItemName] = useState("");
   const [newItemRarity, setNewItemRarity] = useState<Rarity>("restricted");
   const [newItemValue, setNewItemValue] = useState("15000");
-  const [newItemChance, setNewItemChance] = useState("1");
+  const [newItemChance, setNewItemChance] = useState("10");
 
   // RTP & inline item edit state
   const [targetRtpInput, setTargetRtpInput] = useState("85");
@@ -227,6 +230,18 @@ export function AdminPage() {
     }
   }, [activeCaseMetrics.rtp, activeEditCase, targetCaseId]);
 
+  const existingItemIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of activeEditCase?.pool || []) {
+      const lower = p.item_id.toLowerCase();
+      set.add(lower);
+      if (lower.startsWith("minecraft:")) {
+        set.add(lower.slice("minecraft:".length));
+      }
+    }
+    return set;
+  }, [activeEditCase]);
+
   const vanillaQuickMatches = useMemo(() => {
     const q = quickPickQuery.trim().toLowerCase();
     return MINECRAFT_VANILLA_ITEMS.filter((it) => {
@@ -237,23 +252,25 @@ export function AdminPage() {
         it.name.toLowerCase().includes(q) ||
         it.category.toLowerCase().includes(q)
       );
-    }).slice(0, q ? 12 : 8);
+    }).slice(0, q || vanillaCategory !== "Tất cả" ? 30 : 16);
   }, [quickPickQuery, vanillaCategory]);
 
   const quickPickMatches = useMemo(() => {
     if (!nexoCatalog?.items.length) return [];
     const q = quickPickQuery.trim().toLowerCase();
-    if (!q) return nexoCatalog.items.slice(0, 8);
     return nexoCatalog.items
-      .filter(
-        (it) =>
+      .filter((it) => {
+        if (quickPickPack !== "all" && it.pack !== quickPickPack) return false;
+        if (!q) return true;
+        return (
           it.id.toLowerCase().includes(q) ||
           it.name.toLowerCase().includes(q) ||
           it.model.toLowerCase().includes(q) ||
-          it.pack.toLowerCase().includes(q),
-      )
-      .slice(0, 10);
-  }, [nexoCatalog, quickPickQuery]);
+          it.pack.toLowerCase().includes(q)
+        );
+      })
+      .slice(0, q || quickPickPack !== "all" ? 30 : 15);
+  }, [nexoCatalog, quickPickPack, quickPickQuery]);
 
   const filteredNexoItems = useMemo(() => {
     if (!nexoCatalog?.items.length) return [];
@@ -298,13 +315,12 @@ export function AdminPage() {
     window.setTimeout(() => setCopiedKey((prev) => (prev === key ? "" : prev)), 1500);
   };
 
-  const applyNexoToAddForm = (item: NexoCatalogItem) => {
+  const applyNexoToAddForm = (item: NexoCatalogItem, switchTab = false) => {
     setItemSource("nexo");
     setNewItemId(item.id);
     setNewItemName(item.name);
     setSelectedNexoModel(item.model);
-    setQuickPickQuery("");
-    setTab("cases");
+    if (switchTab) setTab("cases");
   };
 
   const applyVanillaToAddForm = (item: VanillaMinecraftItem) => {
@@ -314,7 +330,99 @@ export function AdminPage() {
     setNewItemRarity(item.suggestedRarity);
     setNewItemValue(String(item.suggestedValue));
     setSelectedNexoModel("");
-    setQuickPickQuery("");
+  };
+
+  const handleQuickAddItem = async (payload: {
+    source: "nexo" | "minecraft";
+    item_id: string;
+    name: string;
+    rarity: Rarity;
+    value: number;
+    chance: number;
+  }) => {
+    if (!activeEditCase || quickAddingId) return;
+    setQuickAddingId(payload.item_id);
+    setNotice("");
+    setError("");
+    try {
+      const res = await fetch("/api/admin/cases/items/add", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caseId: activeEditCase.id,
+          ...payload,
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        setError(body?.error?.message || "Lỗi thêm nhanh vật phẩm vào rương.");
+        return;
+      }
+      setCases(body.cases);
+      setData((prev) => (prev ? { ...prev, cases: body.cases, auditLogs: body.auditLogs } : prev));
+      setNotice(`Đã thêm "${payload.name}" (${payload.item_id}) vào "${activeEditCase.name}".`);
+    } finally {
+      setQuickAddingId("");
+    }
+  };
+
+  const handleNormalizeChances = async () => {
+    if (!activeEditCase || poolBusy || activeEditCase.pool.length === 0) return;
+    setPoolBusy(true);
+    setNotice("");
+    setError("");
+    try {
+      const res = await fetch("/api/admin/cases/items/normalize", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ caseId: activeEditCase.id }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        setError(body?.error?.message || "Không thể chuẩn hóa tỉ lệ rơi.");
+        return;
+      }
+      setCases(body.cases);
+      setData((prev) => (prev ? { ...prev, cases: body.cases, auditLogs: body.auditLogs } : prev));
+      setNotice(`Đã chuẩn hóa tổng tỉ lệ rơi của "${activeEditCase.name}" về đúng 100%.`);
+    } finally {
+      setPoolBusy(false);
+    }
+  };
+
+  const handleClearCaseItems = async () => {
+    if (!activeEditCase || poolBusy || activeEditCase.pool.length === 0) return;
+    if (
+      !window.confirm(
+        `Làm trống toàn bộ ${activeEditCase.pool.length} vật phẩm trong "${activeEditCase.name}"? (Rương vẫn được giữ lại ở trạng thái rương trống)`,
+      )
+    ) {
+      return;
+    }
+    setPoolBusy(true);
+    setNotice("");
+    setError("");
+    try {
+      const res = await fetch("/api/admin/cases/items/clear", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ caseId: activeEditCase.id }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        setError(body?.error?.message || "Không thể làm trống rương.");
+        return;
+      }
+      setCases(body.cases);
+      setData((prev) => (prev ? { ...prev, cases: body.cases, auditLogs: body.auditLogs } : prev));
+      setEditingItemId("");
+      setNotice(`Đã làm trống rương "${activeEditCase.name}" (0 vật phẩm).`);
+    } finally {
+      setPoolBusy(false);
+    }
   };
 
   const handleCreateCase = async (e: FormEvent) => {
@@ -348,9 +456,17 @@ export function AdminPage() {
       return;
     }
     setCases(body.cases);
+    if (Array.isArray(body.drops)) {
+      syncLiveDrops(body.drops, body.best ?? null);
+    }
     setData((prev) => (prev ? { ...prev, cases: body.cases, auditLogs: body.auditLogs } : prev));
     if (body.createdId) setTargetCaseId(body.createdId);
-    setNotice(`Đã tạo rương mới "${newCaseName}" (${body.createdId}).`);
+    const createdEmpty = !newCaseInitId.trim();
+    setNotice(
+      createdEmpty
+        ? `Đã tạo rương trống "${newCaseName}" (${body.createdId}) — hãy bấm "+ Thêm ngay" ở bên phải để thêm từng món đồ vào rương.`
+        : `Đã tạo rương mới "${newCaseName}" (${body.createdId}) kèm 1 món khởi đầu.`,
+    );
     setNewCaseName("");
     setNewCaseDesc("");
     setNewCaseInitId("");
@@ -374,9 +490,16 @@ export function AdminPage() {
       return;
     }
     setCases(body.cases);
+    if (Array.isArray(body.drops)) {
+      syncLiveDrops(body.drops, body.best ?? null);
+    }
     setData((prev) => (prev ? { ...prev, cases: body.cases, auditLogs: body.auditLogs } : prev));
-    if (body.cases?.[0]?.id) setTargetCaseId(body.cases[0].id);
-    setNotice(`Đã xóa rương "${caseItem.name}".`);
+    setTargetCaseId(body.cases?.[0]?.id || "");
+    setNotice(
+      body.cases?.length
+        ? `Đã xóa rương "${caseItem.name}".`
+        : `Đã xóa rương cuối cùng "${caseItem.name}" — hệ thống rương hiện đang trống (0 rương).`,
+    );
   };
 
   const handleUpdateCasePrice = async (e: FormEvent) => {
@@ -396,6 +519,9 @@ export function AdminPage() {
       return;
     }
     setCases(body.cases);
+    if (Array.isArray(body.drops)) {
+      syncLiveDrops(body.drops, body.best ?? null);
+    }
     setData((prev) => (prev ? { ...prev, cases: body.cases, auditLogs: body.auditLogs } : prev));
     setNotice(`Đã lưu giá mới cho ${activeEditCase.name}.`);
   };
@@ -425,6 +551,9 @@ export function AdminPage() {
       return;
     }
     setCases(body.cases);
+    if (Array.isArray(body.drops)) {
+      syncLiveDrops(body.drops, body.best ?? null);
+    }
     setData((prev) => (prev ? { ...prev, cases: body.cases, auditLogs: body.auditLogs } : prev));
     setNotice(`Đã thêm "${newItemName}" (${newItemId}) vào ${activeEditCase.name}.`);
     setNewItemId("");
@@ -466,6 +595,9 @@ export function AdminPage() {
       return;
     }
     setCases(body.cases);
+    if (Array.isArray(body.drops)) {
+      syncLiveDrops(body.drops, body.best ?? null);
+    }
     setData((prev) => (prev ? { ...prev, cases: body.cases, auditLogs: body.auditLogs } : prev));
     setEditingItemId("");
     setNotice(`Đã cập nhật "${editItemName}" (${itemId}).`);
@@ -551,6 +683,9 @@ export function AdminPage() {
       return;
     }
     setCases(body.cases);
+    if (Array.isArray(body.drops)) {
+      syncLiveDrops(body.drops, body.best ?? null);
+    }
     setData((prev) => (prev ? { ...prev, cases: body.cases, auditLogs: body.auditLogs } : prev));
     setNotice(`Đã xóa "${itemName}" khỏi ${caseId}.`);
   };
@@ -770,8 +905,8 @@ export function AdminPage() {
                   }}
                   style={inputStyle}
                 >
-                  <option value="">-- Món khởi đầu mặc định (100%) --</option>
-                  <optgroup label="🧱 Vật phẩm Minecraft Mặc Định">
+                  <option value="">📦 Tạo rương trống (0 món — thêm từng món sau)</option>
+                  <optgroup label="🧱 Hoặc chọn sẵn 1 món Minecraft khởi đầu">
                     {MINECRAFT_VANILLA_ITEMS.slice(0, 35).map((mcItem) => (
                       <option key={mcItem.id} value={mcItem.id}>
                         [MC] {mcItem.name} ({mcItem.id})
@@ -795,7 +930,25 @@ export function AdminPage() {
             )}
 
             <div style={{ display: "grid", gap: 6, maxHeight: 540, overflowY: "auto" }}>
-              {data.cases.map((c) => {
+              {data.cases.length === 0 ? (
+                <div
+                  style={{
+                    padding: "20px 14px",
+                    borderRadius: 10,
+                    textAlign: "center",
+                    background: "hsl(var(--surface-overlay))",
+                    border: "1px dashed hsl(var(--border-strong))",
+                    color: "hsl(var(--text-muted))",
+                    fontSize: "0.84rem",
+                  }}
+                >
+                  <strong style={{ display: "block", color: "hsl(var(--text-primary))", marginBottom: 4 }}>
+                    📦 Hệ thống hiện đang trống (0 rương)
+                  </strong>
+                  Bấm <strong>+ Rương mới</strong> ở góc trên để tạo rương mới rồi thêm từng món đồ vào rương.
+                </div>
+              ) : (
+                data.cases.map((c) => {
                 const isActive = activeEditCase?.id === c.id;
                 return (
                   <button
@@ -844,7 +997,12 @@ export function AdminPage() {
                           {c.name}
                         </div>
                         <div style={{ fontSize: "0.74rem", color: "hsl(var(--text-muted))" }}>
-                          {c.themeTag} · {c.pool.length} món
+                          {c.themeTag} ·{" "}
+                          {c.pool.length === 0 ? (
+                            <span style={{ color: "#f59e0b", fontWeight: 700 }}>Rương trống (0 món)</span>
+                          ) : (
+                            `${c.pool.length} món`
+                          )}
                         </div>
                       </div>
                     </div>
@@ -853,12 +1011,37 @@ export function AdminPage() {
                     </strong>
                   </button>
                 );
-              })}
+              })
+              )}
             </div>
           </section>
 
           {/* Right Column: Selected Chest Inspector */}
-          {activeEditCase && (
+          {!activeEditCase ? (
+            <section
+              style={{
+                ...cardStyle,
+                textAlign: "center",
+                padding: "32px 20px",
+                color: "hsl(var(--text-muted))",
+              }}
+            >
+              <strong style={{ display: "block", fontSize: "1rem", color: "hsl(var(--text-primary))", marginBottom: 6 }}>
+                📦 Chưa có rương nào trong hệ thống
+              </strong>
+              <p style={{ margin: "0 0 14px", fontSize: "0.85rem" }}>
+                Hệ thống rương đã được làm trống hoàn toàn. Hãy tạo rương mới để bắt đầu bỏ từng món đồ Nexo hoặc Minecraft vào rương.
+              </p>
+              <button
+                type="button"
+                className="cf-btn-primary"
+                style={{ padding: "8px 16px" }}
+                onClick={() => setShowCreateCase(true)}
+              >
+                + Tạo rương đầu tiên
+              </button>
+            </section>
+          ) : (
             <section style={cardStyle}>
               <div
                 style={{
@@ -949,9 +1132,16 @@ export function AdminPage() {
                   )}
                 </div>
 
+                {activeEditCase.pool.length === 0 && (
+                  <div style={{ fontSize: "0.75rem", color: "#f59e0b" }}>
+                    📦 Rương đang trống — hãy thêm từng món đồ ở khung bên dưới trước khi cân chỉnh RTP.
+                  </div>
+                )}
+
                 <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                   <input
                     type="range"
+                    disabled={activeEditCase.pool.length === 0}
                     min={rtpMode === "rebalance_chances" ? Math.max(10, Math.floor(activeCaseMetrics.minRtp)) : 20}
                     max={
                       rtpMode === "rebalance_chances"
@@ -969,6 +1159,7 @@ export function AdminPage() {
                       min={5}
                       max={500}
                       step="0.5"
+                      disabled={activeEditCase.pool.length === 0}
                       value={targetRtpInput}
                       onChange={(e) => setTargetRtpInput(e.target.value)}
                       style={{ ...inputStyle, width: 76 }}
@@ -999,7 +1190,7 @@ export function AdminPage() {
                   <button
                     type="submit"
                     className="cf-btn-primary"
-                    disabled={rtpBusy}
+                    disabled={rtpBusy || activeEditCase.pool.length === 0}
                     style={{ padding: "6px 13px", fontSize: "0.8rem" }}
                   >
                     {rtpBusy ? "Đang tính…" : "Áp dụng RTP rương này"}
@@ -1021,7 +1212,12 @@ export function AdminPage() {
                 }}
               >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <strong style={{ fontSize: "0.86rem" }}>+ Thêm vật phẩm vào rương</strong>
+                  <div>
+                    <strong style={{ fontSize: "0.86rem" }}>+ Thêm từng món đồ vào rương</strong>
+                    <div style={{ fontSize: "0.72rem", color: "hsl(var(--text-muted))" }}>
+                      Bấm <strong>+ Thêm ngay</strong> để bỏ liên tiếp từng món vào rương, hoặc <strong>Điền form</strong> để tùy chỉnh chi tiết.
+                    </div>
+                  </div>
                   <div style={{ display: "flex", gap: 6 }}>
                     <button
                       type="button"
@@ -1076,7 +1272,7 @@ export function AdminPage() {
                         style={{
                           display: "grid",
                           gap: 4,
-                          maxHeight: 170,
+                          maxHeight: 210,
                           overflowY: "auto",
                           padding: 6,
                           borderRadius: 8,
@@ -1084,113 +1280,211 @@ export function AdminPage() {
                           border: "1px solid hsl(var(--border-strong))",
                         }}
                       >
-                        {vanillaQuickMatches.map((it) => (
-                          <button
-                            key={it.id}
-                            type="button"
-                            onClick={() => applyVanillaToAddForm(it)}
-                            style={{
-                              display: "flex",
-                              justifyContent: "space-between",
-                              alignItems: "center",
-                              gap: 8,
-                              padding: "6px 8px",
-                              borderRadius: 6,
-                              border: "none",
-                              background: "transparent",
-                              color: "inherit",
-                              textAlign: "left",
-                              cursor: "pointer",
-                              fontSize: "0.8rem",
-                            }}
-                          >
-                            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                              <strong>{it.name}</strong>{" "}
-                              <code style={{ opacity: 0.72 }}>{it.id}</code>
-                            </span>
-                            <span
+                        {vanillaQuickMatches.map((it) => {
+                          const cleanId = it.id.toLowerCase().replace(/^minecraft:/, "");
+                          const alreadyInCase =
+                            existingItemIds.has(cleanId) || existingItemIds.has(`minecraft:${cleanId}`);
+                          const cleanName = it.name.replace(/\s*\([^)]*\)$/, "");
+                          return (
+                            <div
+                              key={it.id}
                               style={{
-                                fontSize: "0.7rem",
-                                fontFamily: "var(--font-mono)",
-                                color: "#10b981",
-                                flexShrink: 0,
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                gap: 8,
+                                padding: "6px 8px",
+                                borderRadius: 6,
+                                background: alreadyInCase
+                                  ? "rgba(16, 185, 129, 0.08)"
+                                  : "hsl(var(--surface-overlay))",
+                                fontSize: "0.8rem",
                               }}
                             >
-                              {formatCoin(it.suggestedValue)} Coin
-                            </span>
-                          </button>
-                        ))}
+                              <div style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                <strong>{it.name}</strong>{" "}
+                                <code style={{ opacity: 0.72 }}>{it.id}</code>{" "}
+                                <span
+                                  style={{
+                                    fontSize: "0.7rem",
+                                    fontFamily: "var(--font-mono)",
+                                    color: "#10b981",
+                                  }}
+                                >
+                                  · {formatCoin(it.suggestedValue)} Coin
+                                </span>
+                              </div>
+                              <div style={{ display: "flex", gap: 5, alignItems: "center", flexShrink: 0 }}>
+                                {alreadyInCase ? (
+                                  <span
+                                    style={{
+                                      fontSize: "0.7rem",
+                                      fontWeight: 700,
+                                      color: "#10b981",
+                                      padding: "3px 7px",
+                                    }}
+                                  >
+                                    ✓ Đã có
+                                  </span>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="cf-btn-ghost"
+                                      style={{ padding: "3px 8px", fontSize: "0.72rem" }}
+                                      onClick={() => applyVanillaToAddForm(it)}
+                                    >
+                                      Điền form
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="cf-btn-primary"
+                                      disabled={Boolean(quickAddingId)}
+                                      style={{ padding: "3px 9px", fontSize: "0.72rem" }}
+                                      onClick={() =>
+                                        void handleQuickAddItem({
+                                          source: "minecraft",
+                                          item_id: it.id,
+                                          name: cleanName,
+                                          rarity: it.suggestedRarity,
+                                          value: it.suggestedValue,
+                                          chance: Math.max(0.01, Number(newItemChance) || 10),
+                                        })
+                                      }
+                                    >
+                                      {quickAddingId === it.id ? "Đang thêm…" : "+ Thêm ngay"}
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </>
                 ) : (
-                  <div style={{ position: "relative" }}>
+                  <div style={{ display: "grid", gap: 6 }}>
                     {selectedNexoModel && (
-                      <div style={{ fontSize: "0.72rem", color: "#38bdf8", marginBottom: 4 }}>
+                      <div style={{ fontSize: "0.72rem", color: "#38bdf8" }}>
                         <code>model: {selectedNexoModel}</code>
                       </div>
                     )}
-                    <input
-                      type="text"
-                      placeholder={
-                        nexoLoading
-                          ? "Đang đồng bộ Nexo API…"
-                          : `Tìm nhanh từ ${nexoCatalog?.items.length ?? 0} mã Nexo (tên, item_id, model)…`
-                      }
-                      value={quickPickQuery}
-                      onChange={(e) => setQuickPickQuery(e.target.value)}
-                      style={{ ...inputStyle, width: "100%", boxSizing: "border-box" }}
-                    />
-                    {quickPickQuery.trim() && quickPickMatches.length > 0 && (
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      <input
+                        type="text"
+                        placeholder={
+                          nexoLoading
+                            ? "Đang đồng bộ Nexo API…"
+                            : `Tìm từ ${nexoCatalog?.items.length ?? 0} món Nexo (tên, item_id, model)…`
+                        }
+                        value={quickPickQuery}
+                        onChange={(e) => setQuickPickQuery(e.target.value)}
+                        style={{ ...inputStyle, flex: 1, minWidth: 180 }}
+                      />
+                      <select
+                        value={quickPickPack}
+                        onChange={(e) => setQuickPickPack(e.target.value)}
+                        style={{ ...inputStyle, maxWidth: 170 }}
+                      >
+                        <option value="all">Tất cả gói ({nexoCatalog?.packs.length ?? 0})</option>
+                        {(nexoCatalog?.packs || []).map((pack) => (
+                          <option key={pack} value={pack}>
+                            {pack}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {quickPickMatches.length > 0 && (
                       <div
                         style={{
                           display: "grid",
                           gap: 4,
-                          maxHeight: 170,
+                          maxHeight: 210,
                           overflowY: "auto",
-                          marginTop: 6,
                           padding: 6,
                           borderRadius: 8,
                           background: "hsl(var(--surface-raised))",
                           border: "1px solid hsl(var(--border-strong))",
                         }}
                       >
-                        {quickPickMatches.map((it) => (
-                          <button
-                            key={it.id}
-                            type="button"
-                            onClick={() => applyNexoToAddForm(it)}
-                            style={{
-                              display: "flex",
-                              justifyContent: "space-between",
-                              alignItems: "center",
-                              gap: 8,
-                              padding: "6px 8px",
-                              borderRadius: 6,
-                              border: "none",
-                              background: "transparent",
-                              color: "inherit",
-                              textAlign: "left",
-                              cursor: "pointer",
-                              fontSize: "0.8rem",
-                            }}
-                          >
-                            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                              <strong>{it.name}</strong>{" "}
-                              <code style={{ opacity: 0.7 }}>{it.id}</code>
-                            </span>
-                            <span
+                        {quickPickMatches.map((it) => {
+                          const alreadyInCase = existingItemIds.has(it.id.toLowerCase());
+                          return (
+                            <div
+                              key={it.id}
                               style={{
-                                fontSize: "0.7rem",
-                                fontFamily: "var(--font-mono)",
-                                color: "#38bdf8",
-                                flexShrink: 0,
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                gap: 8,
+                                padding: "6px 8px",
+                                borderRadius: 6,
+                                background: alreadyInCase
+                                  ? "rgba(16, 185, 129, 0.08)"
+                                  : "hsl(var(--surface-overlay))",
+                                fontSize: "0.8rem",
                               }}
                             >
-                              {it.model || it.material}
-                            </span>
-                          </button>
-                        ))}
+                              <div style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                <strong>{it.name}</strong>{" "}
+                                <code style={{ opacity: 0.72 }}>{it.id}</code>{" "}
+                                <span
+                                  style={{
+                                    fontSize: "0.7rem",
+                                    fontFamily: "var(--font-mono)",
+                                    color: "#38bdf8",
+                                  }}
+                                >
+                                  [{it.pack}]
+                                </span>
+                              </div>
+                              <div style={{ display: "flex", gap: 5, alignItems: "center", flexShrink: 0 }}>
+                                {alreadyInCase ? (
+                                  <span
+                                    style={{
+                                      fontSize: "0.7rem",
+                                      fontWeight: 700,
+                                      color: "#10b981",
+                                      padding: "3px 7px",
+                                    }}
+                                  >
+                                    ✓ Đã có
+                                  </span>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="cf-btn-ghost"
+                                      style={{ padding: "3px 8px", fontSize: "0.72rem" }}
+                                      onClick={() => applyNexoToAddForm(it, false)}
+                                    >
+                                      Điền form
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="cf-btn-primary"
+                                      disabled={Boolean(quickAddingId)}
+                                      style={{ padding: "3px 9px", fontSize: "0.72rem" }}
+                                      onClick={() =>
+                                        void handleQuickAddItem({
+                                          source: "nexo",
+                                          item_id: it.id,
+                                          name: it.name,
+                                          rarity: newItemRarity,
+                                          value: Math.max(0, Number(newItemValue) || 10000),
+                                          chance: Math.max(0.01, Number(newItemChance) || 10),
+                                        })
+                                      }
+                                    >
+                                      {quickAddingId === it.id ? "Đang thêm…" : "+ Thêm ngay"}
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -1275,24 +1569,76 @@ export function AdminPage() {
                   marginBottom: 8,
                 }}
               >
-                <strong style={{ fontSize: "0.9rem" }}>
-                  Vật phẩm ({activeEditCase.pool.length})
-                </strong>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <strong style={{ fontSize: "0.9rem" }}>
+                    Vật phẩm trong rương ({activeEditCase.pool.length})
+                  </strong>
+                  {activeEditCase.pool.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        className={activeCaseMetrics.isSumExact ? "cf-btn-ghost" : "cf-btn-primary"}
+                        disabled={poolBusy}
+                        style={{ padding: "3px 9px", fontSize: "0.72rem" }}
+                        onClick={() => void handleNormalizeChances()}
+                        title="Tự động cân tỉ lệ rơi của toàn bộ món trong rương về đúng tổng 100%"
+                      >
+                        ⚖️ Chuẩn hóa 100%
+                      </button>
+                      <button
+                        type="button"
+                        className="cf-btn-ghost"
+                        disabled={poolBusy}
+                        style={{ padding: "3px 9px", fontSize: "0.72rem", color: "#ef4444" }}
+                        onClick={() => void handleClearCaseItems()}
+                        title="Xóa hết vật phẩm trong rương này (giữ lại rương ở trạng thái rương trống)"
+                      >
+                        🧹 Làm trống rương
+                      </button>
+                    </>
+                  )}
+                </div>
                 <span
                   style={{
                     fontFamily: "var(--font-mono)",
                     fontSize: "0.75rem",
                     fontWeight: 700,
-                    color: activeCaseMetrics.isSumExact ? "#10b981" : "#f59e0b",
+                    color:
+                      activeEditCase.pool.length === 0
+                        ? "hsl(var(--text-muted))"
+                        : activeCaseMetrics.isSumExact
+                          ? "#10b981"
+                          : "#f59e0b",
                   }}
                 >
-                  Tổng {activeCaseMetrics.totalChance.toFixed(1)}% · Hiếm {activeCaseMetrics.rarePct.toFixed(1)}% · RTP{" "}
-                  {activeCaseMetrics.rtp.toFixed(1)}%
+                  {activeEditCase.pool.length === 0
+                    ? "Rương trống (0%)"
+                    : `Tổng ${activeCaseMetrics.totalChance.toFixed(1)}% · Hiếm ${activeCaseMetrics.rarePct.toFixed(1)}% · RTP ${activeCaseMetrics.rtp.toFixed(1)}%`}
                 </span>
               </div>
 
-              <div style={{ display: "grid", gap: 6, maxHeight: 340, overflowY: "auto" }}>
-                {activeEditCase.pool.map((item) => {
+              {activeEditCase.pool.length === 0 ? (
+                <div
+                  style={{
+                    padding: "18px 14px",
+                    borderRadius: 10,
+                    textAlign: "center",
+                    background: "hsl(var(--surface-overlay))",
+                    border: "1px dashed hsl(var(--border-strong))",
+                    color: "hsl(var(--text-muted))",
+                    fontSize: "0.84rem",
+                  }}
+                >
+                  <strong style={{ display: "block", color: "hsl(var(--text-primary))", marginBottom: 4 }}>
+                    📦 Rương này hiện đang trống (0 vật phẩm)
+                  </strong>
+                  Hãy bấm <strong>+ Thêm ngay</strong> trên từng món đồ ở danh sách{" "}
+                  <strong>✨ Nexo API</strong> hoặc <strong>🧱 Minecraft Mặc Định</strong> phía trên để bỏ đồ vào rương, sau đó bấm{" "}
+                  <strong>⚖️ Chuẩn hóa 100%</strong> hoặc cân RTP tự động.
+                </div>
+              ) : (
+                <div style={{ display: "grid", gap: 6, maxHeight: 340, overflowY: "auto" }}>
+                  {activeEditCase.pool.map((item) => {
                   const isVanilla = item.item_id.toLowerCase().startsWith("minecraft:");
                   const isEditing = editingItemId === item.item_id;
                   return (
@@ -1416,7 +1762,8 @@ export function AdminPage() {
                     </div>
                   );
                 })}
-              </div>
+                </div>
+              )}
             </section>
           )}
         </div>
@@ -1440,7 +1787,8 @@ export function AdminPage() {
               </h2>
               <p style={{ margin: "2px 0 0", fontSize: "0.8rem", color: "hsl(var(--text-muted))" }}>
                 Đọc trực tiếp từ <code>/plugins/Nexo/items/**/*.yml</code> ({nexoCatalog?.totalFiles ?? 0} file YAML ·{" "}
-                {nexoCatalog?.items.length ?? 0} vật phẩm). Bấm <strong>+ Dùng cho rương</strong> để điền sẵn mã.
+                {nexoCatalog?.items.length ?? 0} vật phẩm). Chọn rương đích bên dưới và bấm{" "}
+                <strong>+ Thêm thẳng vào rương</strong> để bỏ từng món đồ liên tiếp mà không cần chuyển tab.
               </p>
             </div>
             <button
@@ -1452,6 +1800,100 @@ export function AdminPage() {
             >
               {nexoLoading ? "Đang quét Nexo…" : "↻ Quét lại YAML Nexo"}
             </button>
+          </div>
+
+          {/* Target Chest & Default Params Bar for 1-click sequential adding */}
+          <div
+            style={{
+              display: "flex",
+              gap: 8,
+              flexWrap: "wrap",
+              alignItems: "center",
+              padding: "10px 12px",
+              marginBottom: 12,
+              borderRadius: 10,
+              background: "hsl(var(--surface-overlay))",
+              border: "1px solid hsl(var(--border-strong))",
+            }}
+          >
+            <span style={{ fontSize: "0.78rem", fontWeight: 700 }}>📦 Rương đích:</span>
+            {data.cases.length === 0 ? (
+              <>
+                <span style={{ fontSize: "0.8rem", color: "#f59e0b" }}>
+                  Hệ thống đang trống (0 rương)
+                </span>
+                <button
+                  type="button"
+                  className="cf-btn-primary"
+                  style={{ padding: "6px 12px", fontSize: "0.76rem", marginLeft: "auto" }}
+                  onClick={() => {
+                    setTab("cases");
+                    setShowCreateCase(true);
+                  }}
+                >
+                  + Tạo rương mới trước →
+                </button>
+              </>
+            ) : (
+              <>
+                <select
+                  value={activeEditCase?.id || ""}
+                  onChange={(e) => setTargetCaseId(e.target.value)}
+                  style={{ ...inputStyle, minWidth: 190 }}
+                >
+                  {data.cases.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.pool.length === 0 ? "Rương trống" : `${c.pool.length} món`})
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={newItemRarity}
+                  onChange={(e) => setNewItemRarity(e.target.value as Rarity)}
+                  style={inputStyle}
+                  title="Độ hiếm mặc định khi thêm nhanh"
+                >
+                  {RARITY_OPTIONS.map((r) => (
+                    <option key={r} value={r}>
+                      {RARITY_LABELS[r]}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  min={0}
+                  value={newItemValue}
+                  onChange={(e) => setNewItemValue(e.target.value)}
+                  placeholder="Giá Coin"
+                  title="Giá Coin mặc định khi thêm nhanh"
+                  style={{ ...inputStyle, width: 105 }}
+                />
+                <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                  <input
+                    type="number"
+                    min={0.01}
+                    max={100}
+                    step="0.01"
+                    value={newItemChance}
+                    onChange={(e) => setNewItemChance(e.target.value)}
+                    placeholder="Tỉ lệ %"
+                    title="Tỉ lệ % mặc định khi thêm nhanh"
+                    style={{ ...inputStyle, width: 78 }}
+                  />
+                  <span style={{ fontSize: "0.78rem", color: "hsl(var(--text-muted))" }}>%</span>
+                </div>
+                {activeEditCase && (
+                  <button
+                    type="button"
+                    className="cf-btn-ghost"
+                    style={{ padding: "6px 11px", fontSize: "0.76rem", marginLeft: "auto" }}
+                    onClick={() => setTab("cases")}
+                  >
+                    Xem rương ({activeEditCase.pool.length} món) →
+                  </button>
+                )}
+              </>
+            )}
           </div>
 
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
@@ -1477,74 +1919,114 @@ export function AdminPage() {
           </div>
 
           <div style={{ display: "grid", gap: 6, maxHeight: 520, overflowY: "auto" }}>
-            {filteredNexoItems.slice(0, 150).map((it) => (
-              <div
-                key={it.id}
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  gap: 10,
-                  flexWrap: "wrap",
-                  padding: "9px 12px",
-                  borderRadius: 9,
-                  background: "hsl(var(--surface-overlay))",
-                  fontSize: "0.84rem",
-                }}
-              >
-                <div style={{ minWidth: 200, flex: 1 }}>
-                  <div>
-                    <strong>{it.name}</strong>{" "}
-                    <span style={{ fontSize: "0.72rem", opacity: 0.7 }}>
-                      [{it.pack}] · {it.material}
-                    </span>
-                  </div>
-                  <div
-                    style={{
-                      display: "flex",
-                      gap: 10,
-                      flexWrap: "wrap",
-                      marginTop: 4,
-                      fontSize: "0.75rem",
-                      fontFamily: "var(--font-mono)",
-                    }}
-                  >
-                    <span>
-                      ID: <code>{it.id}</code>{" "}
-                      <button
-                        type="button"
-                        className="jv-chip"
-                        style={{ padding: "1px 6px", fontSize: "0.68rem" }}
-                        onClick={() => copyText(`id:${it.id}`, it.id)}
-                      >
-                        {copiedKey === `id:${it.id}` ? "Đã chép" : "Copy ID"}
-                      </button>
-                    </span>
-                    {it.model && (
-                      <span style={{ color: "#38bdf8" }}>
-                        Model: <code>{it.model}</code>{" "}
+            {filteredNexoItems.slice(0, 150).map((it) => {
+              const alreadyInCase = existingItemIds.has(it.id.toLowerCase());
+              return (
+                <div
+                  key={it.id}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 10,
+                    flexWrap: "wrap",
+                    padding: "9px 12px",
+                    borderRadius: 9,
+                    background: alreadyInCase
+                      ? "rgba(16, 185, 129, 0.08)"
+                      : "hsl(var(--surface-overlay))",
+                    fontSize: "0.84rem",
+                  }}
+                >
+                  <div style={{ minWidth: 200, flex: 1 }}>
+                    <div>
+                      <strong>{it.name}</strong>{" "}
+                      <span style={{ fontSize: "0.72rem", opacity: 0.7 }}>
+                        [{it.pack}] · {it.material}
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        gap: 10,
+                        flexWrap: "wrap",
+                        marginTop: 4,
+                        fontSize: "0.75rem",
+                        fontFamily: "var(--font-mono)",
+                      }}
+                    >
+                      <span>
+                        ID: <code>{it.id}</code>{" "}
                         <button
                           type="button"
                           className="jv-chip"
                           style={{ padding: "1px 6px", fontSize: "0.68rem" }}
-                          onClick={() => copyText(`m:${it.id}`, it.model)}
+                          onClick={() => copyText(`id:${it.id}`, it.id)}
                         >
-                          {copiedKey === `m:${it.id}` ? "Đã chép" : "Copy Model"}
+                          {copiedKey === `id:${it.id}` ? "Đã chép" : "Copy ID"}
                         </button>
                       </span>
+                      {it.model && (
+                        <span style={{ color: "#38bdf8" }}>
+                          Model: <code>{it.model}</code>{" "}
+                          <button
+                            type="button"
+                            className="jv-chip"
+                            style={{ padding: "1px 6px", fontSize: "0.68rem" }}
+                            onClick={() => copyText(`m:${it.id}`, it.model)}
+                          >
+                            {copiedKey === `m:${it.id}` ? "Đã chép" : "Copy Model"}
+                          </button>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
+                    {alreadyInCase ? (
+                      <span
+                        style={{
+                          fontSize: "0.75rem",
+                          fontWeight: 700,
+                          color: "#10b981",
+                          padding: "5px 10px",
+                        }}
+                      >
+                        ✓ Đã có trong rương
+                      </span>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="cf-btn-ghost"
+                          style={{ padding: "6px 10px", fontSize: "0.76rem" }}
+                          onClick={() => applyNexoToAddForm(it, true)}
+                        >
+                          Điền chi tiết
+                        </button>
+                        <button
+                          type="button"
+                          className="cf-btn-primary"
+                          disabled={!activeEditCase || Boolean(quickAddingId)}
+                          style={{ padding: "6px 11px", fontSize: "0.78rem" }}
+                          onClick={() =>
+                            void handleQuickAddItem({
+                              source: "nexo",
+                              item_id: it.id,
+                              name: it.name,
+                              rarity: newItemRarity,
+                              value: Math.max(0, Number(newItemValue) || 10000),
+                              chance: Math.max(0.01, Number(newItemChance) || 10),
+                            })
+                          }
+                        >
+                          {quickAddingId === it.id ? "Đang thêm…" : "+ Thêm thẳng vào rương"}
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="cf-btn-primary"
-                  style={{ padding: "6px 11px", fontSize: "0.78rem" }}
-                  onClick={() => applyNexoToAddForm(it)}
-                >
-                  + Dùng cho rương
-                </button>
-              </div>
-            ))}
+              );
+            })}
             {filteredNexoItems.length > 150 && (
               <div style={{ textAlign: "center", fontSize: "0.78rem", color: "hsl(var(--text-muted))", padding: 6 }}>
                 Đang hiển thị 150/{filteredNexoItems.length} kết quả — hãy gõ thêm từ khóa để lọc chính xác hơn.

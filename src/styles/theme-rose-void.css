@@ -1,0 +1,475 @@
+/* ==========================================================================
+   JELLYVALE — DUAL SIGNATURE THEME SYSTEM
+   Light Mode: Porcelain Rose (Trắng Hồng)
+   Dark Mode:  Obsidian Ultraviolet (Đen Tím)
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+  --font-display: "Space Grotesk", "Be Vietnam Pro", "Segoe UI", system-ui, sans-serif;
+  --font-body: "Be Vietnam Pro", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* LIGHT: TRẮNG HỒNG (Porcelain Rose — WCAG AA+ Contrast) */
+  --surface-base: 336 65% 98%;
+  --surface-raised: 0 0% 100%;
+  --surface-elevated: 336 55% 99%;
+  --surface-overlay: 336 48% 95%;
+  --surface-hover: 336 48% 91%;
+  --surface-sunken: 335 38% 92%;
+
+  --border-subtle: 335 36% 88%;
+  --border-strong: 332 42% 76%;
+  --border: hsl(var(--border-subtle));
+  --line: hsl(var(--border-subtle));
+  --bg-secondary: hsl(var(--surface-overlay));
+
+  --text-primary: 326 38% 14%;
+  --text-muted: 328 18% 41%;
+  --text-faint: 330 14% 48%;
+  --text-invert: 0 0% 100%;
+
+  --accent: 334 86% 54%;
+  --accent-strong: 328 84% 44%;
+  --accent-text: 328 82% 38%;
+
+  --brand-grad-a: 334 88% 55%;
+  --brand-grad-b: 292 78% 50%;
+
+  --mc-diamond: 334 84% 46%;
+  --mc-gold: 318 76% 42%;
+  --mc-nether: 276 72% 46%;
+  --mc-emerald: 152 64% 31%;
+  --mc-redstone: 350 76% 46%;
+  --mc-lapis: 274 68% 46%;
+
+  --bet-village-text: 152 66% 28%;
+  --bet-pillager-text: 276 72% 44%;
+  --bet-steve-text: 332 82% 40%;
+
+  --positive: 152 66% 32%;
+  --negative: 350 78% 48%;
+  --warning: 32 86% 38%;
+  --info: 276 68% 44%;
+
+  --radius: 14px;
+  --radius-sm: 10px;
+  --bevel: 1px;
+  --bevel-light: hsl(336 100% 100% / 0.85);
+  --bevel-dark: hsl(332 34% 24% / 0.08);
+  --card-shadow:
+    0 1px 2px hsl(332 45% 24% / 0.06),
+    0 12px 32px -12px hsl(334 65% 45% / 0.14);
+  --header-bg: hsl(336 75% 99% / 0.84);
+  --live-bg: hsl(336 65% 98% / 0.92);
+
+  --bg: hsl(var(--surface-base));
+  --raised: hsl(var(--surface-raised));
+  --overlay: hsl(var(--surface-overlay));
+  --text: hsl(var(--text-primary));
+  --muted: hsl(var(--text-muted));
+  --gold: hsl(var(--accent));
+}
+
+html.dark {
+  color-scheme: dark;
+
+  /* DARK: ĐEN TÍM (Obsidian Ultraviolet — WCAG AA+ Contrast) */
+  --surface-base: 266 42% 5.5%;
+  --surface-raised: 268 34% 10.5%;
+  --surface-elevated: 268 32% 13.5%;
+  --surface-overlay: 268 30% 15.5%;
+  --surface-hover: 268 30% 21%;
+  --surface-sunken: 266 44% 4%;
+
+  --border-subtle: 270 28% 21%;
+  --border-strong: 273 38% 34%;
+
+  --text-primary: 274 38% 96%;
+  --text-muted: 272 20% 72%;
+  --text-faint: 272 16% 58%;
+  --text-invert: 0 0% 100%;
+
+  --accent: 274 92% 65%;
+  --accent-strong: 288 84% 58%;
+  --accent-text: 276 94% 78%;
+
+  --brand-grad-a: 276 94% 70%;
+  --brand-grad-b: 328 90% 66%;
+
+  --mc-diamond: 276 92% 74%;
+  --mc-gold: 326 88% 70%;
+  --mc-nether: 272 90% 68%;
+  --mc-emerald: 152 68% 54%;
+  --mc-redstone: 350 82% 66%;
+  --mc-lapis: 256 84% 72%;
+
+  --bet-village-text: 152 68% 56%;
+  --bet-pillager-text: 276 94% 74%;
+  --bet-steve-text: 204 88% 68%;
+
+  --positive: 152 68% 52%;
+  --negative: 350 82% 64%;
+  --warning: 38 88% 62%;
+  --info: 274 84% 72%;
+
+  --bevel-light: hsl(274 80% 85% / 0.08);
+  --bevel-dark: hsl(266 55% 2% / 0.65);
+  --card-shadow:
+    0 2px 6px hsl(266 60% 2% / 0.55),
+    0 16px 40px -14px hsl(274 88% 52% / 0.22);
+  --header-bg: hsl(266 44% 7% / 0.84);
+  --live-bg: hsl(266 42% 6% / 0.9);
+}
+
+.landing {
+  --vp-diamond: 334 84% 46%;
+  --vp-gold: 318 76% 42%;
+  --vp-nether: 276 72% 46%;
+  --vp-ink: 326 38% 14%;
+}
+
+html.dark .landing {
+  --vp-diamond: 276 92% 74%;
+  --vp-gold: 326 88% 70%;
+  --vp-nether: 272 90% 68%;
+  --vp-ink: 274 38% 96%;
+}
+
+/* ---------- BACKGROUND & GLOBAL TYPOGRAPHY ---------- */
+
+body {
+  background-color: hsl(var(--surface-base));
+  background-attachment: scroll;
+  background-image:
+    linear-gradient(hsl(334 65% 60% / 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, hsl(334 65% 60% / 0.04) 1px, transparent 1px),
+    radial-gradient(ellipse 68% 42% at 18% -8%, hsl(334 92% 72% / 0.24), transparent 68%),
+    radial-gradient(ellipse 56% 38% at 88% 4%, hsl(298 82% 76% / 0.16), transparent 68%);
+  background-size: 32px 32px, 32px 32px, 100% 100%, 100% 100%;
+  transition: background-color 220ms var(--motion-snap), color 220ms var(--motion-snap);
+}
+
+html.dark body {
+  background-image:
+    linear-gradient(hsl(274 80% 72% / 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, hsl(274 80% 72% / 0.045) 1px, transparent 1px),
+    radial-gradient(ellipse 72% 46% at 22% -10%, hsl(274 92% 58% / 0.22), transparent 68%),
+    radial-gradient(ellipse 56% 40% at 88% 6%, hsl(320 88% 58% / 0.14), transparent 68%);
+  background-size: 32px 32px, 32px 32px, 100% 100%, 100% 100%;
+}
+
+h1, h2, h3, .brand, .big-number, .hero-stat strong, .amount {
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+/* Remove boxy 0px Minecraft square marker overrides on h2 */
+h2::before {
+  border-radius: 3px;
+}
+
+/* ---------- HEADER, NAV & DROPDOWN CHOREOGRAPHY ---------- */
+
+.site-header {
+  border-bottom: 1px solid hsl(var(--border-subtle)) !important;
+  background: var(--header-bg) !important;
+  backdrop-filter: blur(14px) saturate(140%);
+  box-shadow: 0 6px 24px -14px hsl(334 60% 35% / 0.16);
+}
+
+html.dark .site-header {
+  box-shadow: 0 8px 28px -14px hsl(274 90% 50% / 0.28);
+}
+
+.brand-mark {
+  border-radius: 10px !important;
+  background: linear-gradient(135deg, #ec4899, #db2777) !important;
+  color: #ffffff !important;
+  border: 1px solid rgba(255, 255, 255, 0.35) !important;
+  box-shadow: 0 6px 16px -4px rgba(236, 72, 153, 0.48) !important;
+}
+
+html.dark .brand-mark {
+  background: linear-gradient(135deg, #9333ea, #c026d3) !important;
+  box-shadow: 0 6px 18px -4px rgba(168, 85, 247, 0.52) !important;
+}
+
+.site-header .nav-link {
+  border-radius: 10px !important;
+  transition: background-color 160ms ease, color 160ms ease, transform 160ms var(--motion-spring);
+}
+
+.site-header .nav-link.on {
+  background: color-mix(in srgb, hsl(var(--accent)) 14%, transparent) !important;
+  color: hsl(var(--accent-text)) !important;
+}
+
+.nav-group-menu {
+  border-radius: 14px !important;
+  border: 1px solid hsl(var(--border-strong)) !important;
+  box-shadow: var(--card-shadow) !important;
+  transform-origin: top center;
+}
+
+.nav-group-menu:not([hidden]) {
+  animation: jv-menu-pop 180ms var(--motion-spring) both;
+}
+
+@keyframes jv-menu-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.theme-btn {
+  width: auto !important;
+  min-width: 112px;
+  height: 36px !important;
+  padding: 0 12px !important;
+  border-radius: 999px !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 0.78rem !important;
+  font-weight: 700 !important;
+  border: 1px solid hsl(var(--border-strong)) !important;
+  background: hsl(var(--surface-raised)) !important;
+  color: hsl(var(--text-primary)) !important;
+  box-shadow: 0 3px 10px -4px hsl(var(--accent) / 0.25) !important;
+  transition: transform 180ms var(--motion-spring), border-color 160ms ease, box-shadow 160ms ease !important;
+}
+
+.theme-btn:hover {
+  transform: translateY(-1px);
+  border-color: hsl(var(--accent)) !important;
+}
+
+.theme-btn:active {
+  transform: scale(0.96) !important;
+}
+
+.held-badge {
+  border-radius: 999px !important;
+  background: linear-gradient(135deg, hsl(var(--accent)), hsl(var(--accent-strong))) !important;
+  color: #ffffff !important;
+}
+
+/* ---------- PRIMARY & GHOST BUTTONS (GPU SHEEN + SPRING PRESS) ---------- */
+
+.cf-btn,
+.cf-btn-primary,
+.login-card button,
+button.primary,
+.empty-cta {
+  position: relative;
+  overflow: hidden;
+  border-radius: 12px !important;
+  border: 1px solid rgba(255, 255, 255, 0.28) !important;
+  background-image: linear-gradient(135deg, #ec4899 0%, #db2777 100%) !important;
+  background-color: #db2777 !important;
+  color: #ffffff !important;
+  font-family: var(--font-display) !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.01em;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 8px 20px -6px rgba(236, 72, 153, 0.5) !important;
+  transition: transform 180ms var(--motion-spring), box-shadow 200ms var(--motion-snap), filter 160ms ease !important;
+}
+
+html.dark .cf-btn,
+html.dark .cf-btn-primary,
+html.dark .login-card button,
+html.dark button.primary,
+html.dark .empty-cta {
+  background-image: linear-gradient(135deg, #9333ea 0%, #c026d3 100%) !important;
+  background-color: #9333ea !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 8px 24px -6px rgba(168, 85, 247, 0.56) !important;
+}
+
+.cf-btn-primary::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 48%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.26), transparent);
+  transform: translateX(-160%) skewX(-20deg);
+  transition: transform 480ms var(--motion-snap);
+  pointer-events: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cf-btn:hover:not(:disabled),
+  .cf-btn-primary:hover:not(:disabled),
+  .login-card button:hover:not(:disabled),
+  button.primary:hover:not(:disabled),
+  .empty-cta:hover {
+    transform: translateY(-2px);
+    filter: brightness(1.06);
+  }
+  .cf-btn-primary:hover:not(:disabled)::before {
+    transform: translateX(320%) skewX(-20deg);
+  }
+}
+
+.cf-btn:active:not(:disabled),
+.cf-btn-primary:active:not(:disabled),
+.login-card button:active:not(:disabled),
+button.primary:active:not(:disabled) {
+  transform: translateY(1px) scale(0.975) !important;
+}
+
+.ghost,
+.cf-btn-ghost {
+  border-radius: 12px !important;
+  border: 1px solid hsl(var(--border-strong)) !important;
+  background: hsl(var(--surface-raised)) !important;
+  color: hsl(var(--text-primary)) !important;
+  font-weight: 600 !important;
+  box-shadow: 0 2px 6px -2px hsl(var(--accent) / 0.1) !important;
+  transition: transform 170ms var(--motion-spring), border-color 170ms ease, background-color 170ms ease !important;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ghost:hover:not(:disabled),
+  .cf-btn-ghost:hover:not(:disabled) {
+    transform: translateY(-1px);
+    border-color: hsl(var(--accent)) !important;
+    background: hsl(var(--surface-overlay)) !important;
+  }
+}
+
+/* ---------- SURFACES, PANELS, CHIPS & ROUNDED POLISH ---------- */
+
+.jv-studio-panel,
+.lp-hero,
+.lp-sec,
+.cf-panel,
+.empty-state,
+.pf-card,
+.mus-panel,
+.bld-card,
+.chat-shell {
+  border-radius: 18px !important;
+  border: 1px solid hsl(var(--border-strong)) !important;
+  box-shadow: var(--card-shadow) !important;
+}
+
+.lp-hero-glow {
+  background:
+    linear-gradient(hsl(var(--accent) / 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, hsl(var(--accent) / 0.045) 1px, transparent 1px),
+    radial-gradient(ellipse 46% 54% at 74% 42%, hsl(var(--accent) / 0.2), transparent 68%),
+    radial-gradient(ellipse 40% 42% at 18% 82%, hsl(var(--brand-grad-b) / 0.14), transparent 70%) !important;
+  background-size: 26px 26px, 26px 26px, 100% 100%, 100% 100% !important;
+}
+
+.lp-stage-pill.is-active {
+  background: linear-gradient(135deg, hsl(var(--accent)), hsl(var(--accent-strong))) !important;
+  color: #ffffff !important;
+}
+
+.jv-chip.is-active {
+  background: linear-gradient(135deg, hsl(var(--accent)), hsl(var(--accent-strong))) !important;
+  color: #ffffff !important;
+}
+
+.jv-reel-pointer {
+  background: linear-gradient(180deg, hsl(var(--brand-grad-b)) 0%, hsl(var(--accent)) 50%, hsl(var(--brand-grad-b)) 100%) !important;
+  box-shadow: 0 0 18px hsl(var(--accent) / 0.85) !important;
+}
+.jv-reel-pointer::before { border-top-color: hsl(var(--accent)) !important; }
+.jv-reel-pointer::after { border-bottom-color: hsl(var(--accent)) !important; }
+
+.jv-battle-vs {
+  background: linear-gradient(135deg, #ec4899, #9333ea) !important;
+  box-shadow: 0 8px 22px rgba(219, 39, 119, 0.38) !important;
+}
+
+/* Chat bubbles & active rooms harmonious with Porcelain Rose / Obsidian Ultraviolet */
+.chat-msg.is-mine .chat-msg-bubble {
+  background: linear-gradient(135deg, #ec4899 0%, #db2777 100%) !important;
+  color: #ffffff !important;
+  border-color: transparent !important;
+}
+
+html.dark .chat-msg.is-mine .chat-msg-bubble {
+  background: linear-gradient(135deg, #9333ea 0%, #c026d3 100%) !important;
+}
+
+.chat-room-item.is-active {
+  border-color: hsl(var(--accent)) !important;
+  background: color-mix(in srgb, hsl(var(--accent)) 14%, hsl(var(--surface-overlay))) !important;
+}
+
+/* Ensure crisp badge text contrast on light/dark cards */
+.live-strip {
+  border-bottom: 1px solid hsl(var(--border-subtle)) !important;
+}
+
+.live-card,
+.live-best {
+  border-radius: 12px !important;
+}
+
+/* ---------- SCROLL & RENDER PERFORMANCE ---------- */
+
+.jv-case-grid,
+.contents,
+.case-grid,
+.pool-grid {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}
+
+.jv-case-card,
+.item-card {
+  border-radius: 16px !important;
+}
+
+/* Subtle route suspense skeleton */
+.jv-route-loading {
+  max-width: 980px;
+  margin: 28px auto;
+  padding: 24px;
+  display: grid;
+  gap: 14px;
+}
+
+.jv-skeleton-bar {
+  height: 22px;
+  border-radius: 10px;
+  background: linear-gradient(
+    90deg,
+    hsl(var(--surface-overlay)) 0%,
+    hsl(var(--surface-hover)) 50%,
+    hsl(var(--surface-overlay)) 100%
+  );
+  background-size: 200% 100%;
+  animation: jv-shimmer 1.2s ease-in-out infinite;
+}
+
+@keyframes jv-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cf-btn-primary::before,
+  .nav-group-menu:not([hidden]),
+  .jv-skeleton-bar {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+

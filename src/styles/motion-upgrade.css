@@ -284,9 +284,9 @@
 .jv-win-card::after {
   content: "";
   position: absolute;
-  inset: -40% auto -40% -60%;
+  inset: -40% auto -40% 0;
   width: 45%;
-  transform: skewX(-24deg);
+  transform: translateX(-160%) skewX(-24deg);
   background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
   animation: jv-foil-sweep 1.2s var(--motion-snap) 120ms both;
   pointer-events: none;
@@ -305,10 +305,10 @@
 
 @keyframes jv-foil-sweep {
   from {
-    left: -60%;
+    transform: translateX(-160%) skewX(-24deg);
   }
   to {
-    left: 135%;
+    transform: translateX(360%) skewX(-24deg);
   }
 }
 

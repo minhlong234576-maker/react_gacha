@@ -14,6 +14,8 @@ import {
   assertChatRoomAccess,
   cancelBuildJob,
   claimBonusTx,
+  claimInventoryForWithdrawTx,
+  clearCaseItemsTx,
   completeBuildJobTx,
   controlMusicRoomPlayback,
   createBuildJob,
@@ -58,9 +60,11 @@ import {
   listMusicRoomsForUser,
   listMusicTracksForUser,
   logAdminAction,
+  normalizeCaseChancesTx,
   openCaseTx,
   parseMusicLink,
   playBattleTx,
+  restoreWithdrawnInventoryTx,
   removeItemFromCaseTx,
   removeTrackFromMusicRoom,
   removeTrackFromPlaylist,
@@ -76,7 +80,6 @@ import {
   updatePlayerProfile,
   upgradeItemsTx,
   withdrawBuildApplication,
-  withdrawInventoryTx,
 } from "./db.mjs";
 import {
   authenticateWithPikaMC,
@@ -816,6 +819,24 @@ const COMPRESSIBLE_STATIC_EXTS = new Set([
 ]);
 const staticGzipCache = new Map();
 
+function getDefaultStatsPlaceholder() {
+  return {
+    online: false,
+    state: "unknown",
+    onlinePlayers: 0,
+    maxPlayers: 50,
+    accountCount: 0,
+    playerList: [],
+  };
+}
+
+async function getFastBootstrapStats() {
+  return Promise.race([
+    fetchLiveServerStats().catch(() => getDefaultStatsPlaceholder()),
+    new Promise((resolve) => setTimeout(() => resolve(getDefaultStatsPlaceholder()), 120)),
+  ]);
+}
+
 function serveFrontendDist(req, res, pathname) {
   const indexHtml = path.join(DIST_DIR, "index.html");
   if (!fs.existsSync(indexHtml)) return false;
@@ -869,6 +890,16 @@ function serveFrontendDist(req, res, pathname) {
     "Cache-Control": cacheControl,
     "X-Content-Type-Options": "nosniff",
   };
+  let etag = "";
+  if (relFromDist !== "index.html") {
+    etag = `W/"${stat.size.toString(36)}-${Math.floor(stat.mtimeMs).toString(36)}"`;
+    headers.ETag = etag;
+    if (String(req.headers["if-none-match"] || "").trim() === etag) {
+      res.writeHead(304, headers);
+      res.end();
+      return true;
+    }
+  }
   if (ext === ".svg") {
     headers["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'";
   }
@@ -877,7 +908,7 @@ function serveFrontendDist(req, res, pathname) {
     res._acceptsGzip &&
     COMPRESSIBLE_STATIC_EXTS.has(ext) &&
     stat.size > 0 &&
-    stat.size <= 2 * 1024 * 1024
+    stat.size <= 4 * 1024 * 1024
   ) {
     const cacheKey = `${targetPath}:${stat.mtimeMs}`;
     let gz = staticGzipCache.get(cacheKey);
@@ -930,6 +961,42 @@ const server = http.createServer(async (req, res) => {
         200,
         { ...stats, online: stats.onlinePlayers },
         { "Cache-Control": "public, max-age=10" },
+      );
+    }
+
+    if (req.method === "GET" && p === "/api/bootstrap") {
+      const cases = getCases();
+      const { drops, best } = getDrops();
+      const stats = await getFastBootstrapStats();
+      const username = getSessionUsername(req);
+      let authPayload = { authenticated: false, user: null, inventory: [] };
+      if (username) {
+        if (hasLocalPlayer(username)) {
+          void ensurePlayerSyncedFast(username);
+          authPayload = { authenticated: true, ...getPlayerState(username) };
+        } else {
+          try {
+            const state = await Promise.race([
+              syncRemoteOrLocalState(username),
+              new Promise((_, reject) => setTimeout(() => reject(new Error("sync timeout")), 1500)),
+            ]);
+            authPayload = { authenticated: true, ...state };
+          } catch {
+            authPayload = { authenticated: false, user: null, inventory: [] };
+          }
+        }
+      }
+      return sendJson(
+        res,
+        200,
+        {
+          cases,
+          drops,
+          best,
+          stats: { ...stats, online: stats.onlinePlayers },
+          ...authPayload,
+        },
+        { "Cache-Control": "private, no-cache" },
       );
     }
 
@@ -1055,9 +1122,10 @@ const server = http.createServer(async (req, res) => {
     /* ---------------- ENCRYPTED CHAT ENDPOINTS ---------------- */
 
     if (req.method === "GET" && p === "/api/chat/emotes") {
+      requireSessionUser(req);
       const emotes = listChatEmotes();
       const etag = getChatEmotesHttpCache(emotes);
-      const cacheHeaders = { ETag: etag, "Cache-Control": "public, max-age=20" };
+      const cacheHeaders = { ETag: etag, "Cache-Control": "private, no-cache" };
       if (String(req.headers["if-none-match"] || "").trim() === etag) {
         res.writeHead(304, cacheHeaders);
         res.end();
@@ -1067,6 +1135,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && p.startsWith("/api/chat/emotes/media/")) {
+      requireSessionUser(req);
       const fname = p.slice("/api/chat/emotes/media/".length);
       return serveProfileImageFile(req, res, fname, EMOTE_UPLOAD_DIR, "Không tìm thấy hình ảnh emote.");
     }
@@ -1149,12 +1218,13 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && p === "/api/chat/users") {
+      requireSessionUser(req);
       const q = url.searchParams.get("q") || "";
       return sendJson(res, 200, { users: listChatUsers(q) });
     }
 
     if (req.method === "GET" && p === "/api/chat/rooms") {
-      const viewer = getSessionUsername(req);
+      const viewer = requireSessionUser(req);
       return sendJson(res, 200, { rooms: listChatRoomsForUser(viewer) });
     }
 
@@ -1201,7 +1271,7 @@ const server = http.createServer(async (req, res) => {
     const chatMessagesMatch = /^\/api\/chat\/rooms\/([^/]+)\/messages$/.exec(p);
     if (req.method === "GET" && chatMessagesMatch) {
       const roomId = decodeURIComponent(chatMessagesMatch[1]);
-      const viewer = getSessionUsername(req);
+      const viewer = requireSessionUser(req);
       const limit = Number(url.searchParams.get("limit") || 60);
       const before = url.searchParams.get("before");
       const afterId = url.searchParams.get("afterId");
@@ -1252,7 +1322,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && chatMediaServeMatch) {
       const roomId = decodeURIComponent(chatMediaServeMatch[1]);
       const fname = chatMediaServeMatch[2];
-      const viewer = getSessionUsername(req);
+      const viewer = requireSessionUser(req);
       assertChatRoomAccess(roomId, viewer);
       return serveStreamedMediaFile(req, res, CHAT_UPLOAD_DIR, fname, "Không tìm thấy tệp chat.");
     }
@@ -1370,9 +1440,8 @@ const server = http.createServer(async (req, res) => {
       const username = requireSessionUser(req, body.username);
       await ensurePlayerSyncedFast(username);
       const result = openCaseTx(username, body.caseId);
-      const chest = getCases().find((c) => c.id === body.caseId);
-      if (chest) {
-        queueEconomyDelta(username, -chest.price);
+      if (result.priceCharged > 0) {
+        queueEconomyDelta(username, -result.priceCharged);
       }
       return sendJson(res, 200, result);
     }
@@ -1380,11 +1449,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && p === "/api/inventory/sell") {
       const body = await readJsonBody(req);
       const username = requireSessionUser(req, body.username);
-      const before = getPlayerState(username);
-      const target = before.inventory.find((i) => i.uid === body.uid);
       const result = sellInventoryTx(username, body.uid);
-      if (target) {
-        queueEconomyDelta(username, target.value);
+      if (result.soldValue > 0) {
+        queueEconomyDelta(username, result.soldValue);
       }
       return sendJson(res, 200, result);
     }
@@ -1402,12 +1469,16 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && p === "/api/inventory/withdraw") {
       const body = await readJsonBody(req);
       const username = requireSessionUser(req, body.username);
-      const state = getPlayerState(username);
-      const item = state.inventory.find((i) => i.uid === body.uid);
-      if (!item) throw new ApiError(404, "NOT_FOUND", "Không tìm thấy vật phẩm trong túi.");
-      const given = await giveItemInGame(username, item.item_id);
-      const next = withdrawInventoryTx(username, body.uid);
-      return sendJson(res, 200, { giveMethod: given.method, ...next });
+      const claimed = claimInventoryForWithdrawTx(username, body.uid);
+      let given;
+      try {
+        given = await giveItemInGame(claimed.username, claimed.item_id);
+      } catch (err) {
+        restoreWithdrawnInventoryTx(claimed);
+        throw err;
+      }
+      const next = getPlayerState(claimed.username);
+      return sendJson(res, 200, { giveMethod: given.method, withdrawnItem: claimed, ...next });
     }
 
     if (req.method === "POST" && p === "/api/roulette/spin") {
@@ -1427,9 +1498,8 @@ const server = http.createServer(async (req, res) => {
       const username = requireSessionUser(req, body.username);
       await ensurePlayerSyncedFast(username);
       const result = playBattleTx(username, body.caseId, body.botName);
-      const chest = getCases().find((c) => c.id === body.caseId);
-      if (chest) {
-        queueEconomyDelta(username, -chest.price);
+      if (result.priceCharged > 0) {
+        queueEconomyDelta(username, -result.priceCharged);
       }
       return sendJson(res, 200, result);
     }
@@ -1901,7 +1971,7 @@ const server = http.createServer(async (req, res) => {
         String(body.caseId || ""),
         "deleted",
       );
-      return sendJson(res, 200, { cases, auditLogs: getAdminAuditLogs() });
+      return sendJson(res, 200, { cases, ...getDrops(), auditLogs: getAdminAuditLogs() });
     }
 
     if (req.method === "POST" && p === "/api/admin/cases/update") {
@@ -1939,6 +2009,32 @@ const server = http.createServer(async (req, res) => {
         "UPDATE_CASE_ITEM",
         String(body.caseId || ""),
         `${body.item_id} (${body.value} Coin, ${body.chance}%)`,
+      );
+      return sendJson(res, 200, { cases, auditLogs: getAdminAuditLogs() });
+    }
+
+    if (req.method === "POST" && p === "/api/admin/cases/items/clear") {
+      const admin = await requireAdminSession(req);
+      const body = await readJsonBody(req);
+      const cases = clearCaseItemsTx(body.caseId);
+      logAdminAction(
+        admin.username,
+        "CLEAR_CASE_ITEMS",
+        String(body.caseId || ""),
+        "emptied chest",
+      );
+      return sendJson(res, 200, { cases, auditLogs: getAdminAuditLogs() });
+    }
+
+    if (req.method === "POST" && p === "/api/admin/cases/items/normalize") {
+      const admin = await requireAdminSession(req);
+      const body = await readJsonBody(req);
+      const cases = normalizeCaseChancesTx(body.caseId);
+      logAdminAction(
+        admin.username,
+        "NORMALIZE_CASE_CHANCES",
+        String(body.caseId || ""),
+        "normalized total chance to 100%",
       );
       return sendJson(res, 200, { cases, auditLogs: getAdminAuditLogs() });
     }

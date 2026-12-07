@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useApp } from "../context/AppContext";
 import { CaseItemPoolEntry, RARITY_LABELS, formatCoin, getRarityIcon } from "../data/jellyvale";
 
@@ -19,9 +20,14 @@ export function BattlesPage() {
 
   const botName = BOTS[botIndex % BOTS.length];
   const activeCase = cases.find((c) => c.id === selectedCaseId) || cases[0];
+  const isEmptyPool = Boolean(activeCase && activeCase.pool.length === 0);
 
   const startBattle = async () => {
     if (!user || busy || !activeCase) return;
+    if (activeCase.pool.length === 0) {
+      setErrMsg("Rương này đang trống — chưa có vật phẩm để thi đấu.");
+      return;
+    }
     if (user.balance < activeCase.price) {
       setErrMsg(`Không đủ Coin (cần ${activeCase.priceFmt} Coin).`);
       return;
@@ -49,7 +55,26 @@ export function BattlesPage() {
     }
   };
 
-  if (!activeCase) return null;
+  if (!activeCase) {
+    return (
+      <main className="page narrow" id="main">
+        <section className="jv-studio-panel" style={{ textAlign: "center", padding: "36px 22px" }}>
+          <p className="eyebrow" style={{ margin: 0 }}>
+            <i /> Đấu trường 1v1 · Case Battle
+          </p>
+          <h1 style={{ margin: "8px 0 6px" }}>Chưa có rương thi đấu</h1>
+          <p style={{ color: "hsl(var(--text-muted))", maxWidth: 460, margin: "0 auto 16px" }}>
+            Hệ thống rương hiện đang trống (0 rương). Hãy quay lại sau khi Quản trị viên tạo rương mới.
+          </p>
+          {user?.role === "admin" && (
+            <Link className="cf-btn-primary" to="/admin" style={{ padding: "9px 16px" }}>
+              ⚙️ Vào Quản trị tạo rương mới
+            </Link>
+          )}
+        </section>
+      </main>
+    );
+  }
 
   return (
     <main className="page narrow" id="main">
@@ -119,7 +144,7 @@ export function BattlesPage() {
               >
                 {cases.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name} — {c.priceFmt} Coin
+                    {c.name} — {c.pool.length === 0 ? "Rương trống" : `${c.priceFmt} Coin`}
                   </option>
                 ))}
               </select>
@@ -128,10 +153,14 @@ export function BattlesPage() {
           <button
             type="button"
             className="cf-btn-primary lp-btn-lg"
-            disabled={busy || !user || user.balance < activeCase.price}
+            disabled={busy || !user || isEmptyPool || user.balance < activeCase.price}
             onClick={startBattle}
           >
-            {busy ? "Đang giao tranh..." : `Tạo trận (${activeCase.priceFmt} Coin)`}
+            {isEmptyPool
+              ? "Rương đang trống"
+              : busy
+                ? "Đang giao tranh..."
+                : `Tạo trận (${activeCase.priceFmt} Coin)`}
           </button>
         </div>
 

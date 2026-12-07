@@ -12,6 +12,7 @@ import "./styles/memories.css";
 import "./styles/profile.css";
 import "./styles/chat.css";
 import "./styles/utilities.css";
+import "./styles/theme-rose-void.css";
 import { App } from "./App";
 
 createRoot(document.getElementById("root")!).render(

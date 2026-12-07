@@ -1,7 +1,8 @@
-import { Suspense, memo, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, memo, useEffect, useMemo, useRef } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Float, OrbitControls, Sparkles, useGLTF } from "@react-three/drei";
 import * as THREE from "three";
+import { useCanvasVisible } from "./useCanvasVisible";
 import {
   ChestThemeVariant,
   ThemedChestBase,
@@ -317,32 +318,7 @@ export const VoxelChestScene = memo(function VoxelChestScene({
   height = 340,
   className = "",
 }: VoxelChestSceneProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [inViewport, setInViewport] = useState(true);
-  const [tabVisible, setTabVisible] = useState(() =>
-    typeof document === "undefined" ? true : !document.hidden,
-  );
-
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el || typeof IntersectionObserver === "undefined") return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]) setInViewport(entries[0].isIntersecting);
-      },
-      { rootMargin: "120px" },
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, []);
-
-  useEffect(() => {
-    const onVis = () => setTabVisible(!document.hidden);
-    document.addEventListener("visibilitychange", onVis);
-    return () => document.removeEventListener("visibilitychange", onVis);
-  }, []);
-
-  const isActive = inViewport && tabVisible;
+  const { containerRef, isVisible: isActive } = useCanvasVisible();
 
   return (
     <div

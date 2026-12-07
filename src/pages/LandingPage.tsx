@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApp } from "../context/AppContext";
-import { CASES as FALLBACK_CASES, ChestVariant } from "../data/jellyvale";
+import { ChestVariant } from "../data/jellyvale";
 
 const VoxelChestScene = lazy(() =>
   import("../components/three/VoxelChestScene").then((m) => ({ default: m.VoxelChestScene })),
@@ -16,7 +16,7 @@ const HERO_CHESTS: { id: ChestVariant; label: string; accent: string; caseId: st
 
 export function LandingPage() {
   const { user, cases, serverStats } = useApp();
-  const displayCases = cases.length ? cases : FALLBACK_CASES;
+  const displayCases = cases;
   const videoRef = useRef<HTMLVideoElement>(null);
   const [muted, setMuted] = useState(true);
   const [stageMode, setStageMode] = useState<"3d" | "video">("3d");
@@ -72,7 +72,10 @@ export function LandingPage() {
               rút thẳng vào game bằng lệnh <code>nexo give</code>.
             </p>
             <div className="lp-actions">
-              <Link className="cf-btn-primary lp-btn-lg" to={targetPath(`/case/${currentHero.caseId}`)}>
+              <Link
+                className="cf-btn-primary lp-btn-lg"
+                to={targetPath(cases[0] ? `/case/${cases[0].id}` : "/gacha")}
+              >
                 Mở rương 3D ngay
               </Link>
               {!user && (
@@ -140,7 +143,7 @@ export function LandingPage() {
                     ))}
                   </div>
                   <Link
-                    to={targetPath(`/case/${currentHero.caseId}`)}
+                    to={targetPath(cases[0] ? `/case/${cases[0].id}` : "/gacha")}
                     style={{ color: "#fbbf24", fontSize: "0.78rem", fontWeight: 700 }}
                   >
                     Mở rương này →
@@ -187,7 +190,7 @@ export function LandingPage() {
           </div>
           <div>
             <dt>Món đồ</dt>
-            <dd>191</dd>
+            <dd>{displayCases.reduce((sum, c) => sum + c.pool.length, 0)}</dd>
           </div>
           <div>
             <dt>Đang online</dt>
@@ -202,32 +205,59 @@ export function LandingPage() {
 
       <section className="lp-block">
         <h2>Bộ sưu tập rương 3D</h2>
-        <div className="jv-case-grid">
-          {displayCases.slice(0, 8).map((c) => (
-            <Link
-              key={c.id}
-              to={targetPath(`/case/${c.id}`)}
-              className="jv-case-card"
-              style={{ "--case-accent": c.accent } as React.CSSProperties}
-            >
-              <div className="jv-case-card-img-wrap">
-                <img src={c.image} alt="" loading="lazy" />
-              </div>
-              <div>
-                <div style={{ fontSize: "0.72rem", fontFamily: "var(--font-mono)", color: c.accent, fontWeight: 700, textTransform: "uppercase" }}>
-                  {c.themeTag} · {c.itemCount} món
+        {displayCases.length === 0 ? (
+          <div
+            style={{
+              padding: "28px 20px",
+              borderRadius: 14,
+              textAlign: "center",
+              background: "hsl(var(--surface-raised))",
+              border: "1px dashed hsl(var(--border-strong))",
+              color: "hsl(var(--text-muted))",
+            }}
+          >
+            <strong style={{ display: "block", fontSize: "1.02rem", color: "hsl(var(--text-primary))" }}>
+              📦 Hệ thống rương hiện đang trống (0 rương)
+            </strong>
+            <p style={{ margin: "6px 0 12px", fontSize: "0.86rem" }}>
+              Quản trị viên đang thiết lập danh sách rương và vật phẩm mới cho máy chủ.
+            </p>
+            {user?.role === "admin" && (
+              <Link className="cf-btn-primary" to="/admin" style={{ padding: "8px 16px" }}>
+                ⚙️ Vào Quản trị tạo rương mới →
+              </Link>
+            )}
+          </div>
+        ) : (
+          <div className="jv-case-grid">
+            {displayCases.slice(0, 8).map((c) => (
+              <Link
+                key={c.id}
+                to={targetPath(`/case/${c.id}`)}
+                className="jv-case-card"
+                style={{ "--case-accent": c.accent } as React.CSSProperties}
+              >
+                <div className="jv-case-card-img-wrap">
+                  <img src={c.image} alt="" loading="lazy" />
                 </div>
-                <div style={{ fontWeight: 700, fontSize: "1.02rem", marginTop: 2 }}>{c.name}</div>
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "auto", paddingTop: 6 }}>
-                <strong style={{ color: "hsl(var(--accent-text))", fontFamily: "var(--font-mono)" }}>
-                  {c.priceFmt} Coin
-                </strong>
-                <span style={{ fontSize: "0.78rem", fontWeight: 700 }}>Mở →</span>
-              </div>
-            </Link>
-          ))}
-        </div>
+                <div>
+                  <div style={{ fontSize: "0.72rem", fontFamily: "var(--font-mono)", color: c.accent, fontWeight: 700, textTransform: "uppercase" }}>
+                    {c.themeTag} · {c.pool.length === 0 ? "Rương trống" : `${c.pool.length} món`}
+                  </div>
+                  <div style={{ fontWeight: 700, fontSize: "1.02rem", marginTop: 2 }}>{c.name}</div>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "auto", paddingTop: 6 }}>
+                  <strong style={{ color: "hsl(var(--accent-text))", fontFamily: "var(--font-mono)" }}>
+                    {c.priceFmt} Coin
+                  </strong>
+                  <span style={{ fontSize: "0.78rem", fontWeight: 700 }}>
+                    {c.pool.length === 0 ? "Xem →" : "Mở →"}
+                  </span>
+                </div>
+              </Link>
+            ))}
+          </div>
+        )}
       </section>
 
       <section className="lp-block">

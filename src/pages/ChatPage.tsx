@@ -487,9 +487,16 @@ export function ChatPage() {
   }, []);
 
   useEffect(() => {
+    if (!user) {
+      setRooms([]);
+      setEmotes([]);
+      setMessages([]);
+      roomMessagesCacheRef.current.clear();
+      return;
+    }
     fetchRooms();
     fetchEmotes();
-  }, [fetchRooms, fetchEmotes, user?.username]);
+  }, [fetchRooms, fetchEmotes, user]);
 
   // Handle ?dm=<username> or ?room=<roomId> from Profile or deep links
   useEffect(() => {
@@ -527,8 +534,9 @@ export function ChatPage() {
       roomMessagesCacheRef.current.clear();
       setMessages([]);
     }
+    if (!user) return;
     fetchMessages(activeRoomId);
-  }, [activeRoomId, fetchMessages, user?.username]);
+  }, [activeRoomId, fetchMessages, user]);
 
   // Real-time SSE subscription for authenticated users
   useEffect(() => {
@@ -1168,6 +1176,29 @@ export function ChatPage() {
     }
   };
 
+
+  if (!user) {
+    return (
+      <main className="page narrow" id="main">
+        <section
+          className="utl-hero mus-login-gate"
+          style={{ textAlign: "center", justifyItems: "center", padding: "36px 24px" }}
+        >
+          <p className="eyebrow" style={{ margin: 0 }}>
+            <i /> Kênh Chat Mã Hóa AES-256-GCM
+          </p>
+          <h1 style={{ margin: "6px 0 4px" }}>🔒 Yêu cầu đăng nhập để xem Chat</h1>
+          <p style={{ color: "hsl(var(--text-muted))", maxWidth: "52ch", margin: 0 }}>
+            Nội dung trò chuyện cộng đồng, tin nhắn 1-1 và phòng chat riêng chỉ hiển thị với thành
+            viên đã đăng nhập tài khoản Minecraft.
+          </p>
+          <Link className="cf-btn-primary lp-btn-lg" to="/login?next=%2Fchat" style={{ marginTop: 10 }}>
+            Đăng nhập để vào Chat
+          </Link>
+        </section>
+      </main>
+    );
+  }
 
   const renderRoomItem = (room: ChatRoom) => {
     const isActive = room.id === (activeRoom?.id || activeRoomId);

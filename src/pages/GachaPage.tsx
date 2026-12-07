@@ -169,6 +169,13 @@ export function GachaPage() {
     setReelItems(buildReelStrip(activeCase?.pool || []));
   }, [activeCase?.id]);
 
+  // Refresh idle reel strip if active chest's pool changes (e.g. items added to an empty chest)
+  useEffect(() => {
+    if (phase === "idle") {
+      setReelItems(buildReelStrip(activeCase?.pool || []));
+    }
+  }, [activeCase?.pool, phase]);
+
   // Snap to exact center of REEL_START_INDEX when idle or REEL_WIN_INDEX when revealed
   useEffect(() => {
     const snap = () => {
@@ -219,7 +226,45 @@ export function GachaPage() {
     return { totalChance, rtpPct, rarePct, rows };
   }, [activeCase]);
 
-  if (!activeCase) return null;
+  if (!activeCase) {
+    return (
+      <main className="page narrow" id="main">
+        <section
+          className="jv-studio-panel"
+          style={{ textAlign: "center", padding: "36px 22px" }}
+        >
+          <p className="eyebrow" style={{ margin: 0 }}>
+            <i /> Quầy rương 3D JellyVale
+          </p>
+          <h1 style={{ margin: "8px 0 6px" }}>Hệ thống rương hiện đang trống</h1>
+          <p style={{ color: "hsl(var(--text-muted))", maxWidth: 480, margin: "0 auto 16px" }}>
+            Hiện chưa có rương nào được mở trên máy chủ. Quản trị viên có thể tạo rương mới và thêm từng món đồ trong bảng Quản trị.
+          </p>
+          <div style={{ display: "flex", gap: 10, justifyContent: "center", flexWrap: "wrap" }}>
+            {user?.role === "admin" && (
+              <button
+                type="button"
+                className="cf-btn-primary"
+                style={{ padding: "9px 16px" }}
+                onClick={() => navigate("/admin")}
+              >
+                ⚙️ Vào Quản trị tạo rương mới
+              </button>
+            )}
+            <button
+              type="button"
+              className="cf-btn-ghost"
+              style={{ padding: "9px 16px" }}
+              onClick={() => navigate("/")}
+            >
+              ← Về trang chủ
+            </button>
+          </div>
+        </section>
+      </main>
+    );
+  }
+  const isEmptyPool = activeCase.pool.length === 0;
 
   const toggleSound = () => {
     setSoundOn((prev) => {
@@ -234,6 +279,10 @@ export function GachaPage() {
   };
 
   const handleOpen = async (fast = false) => {
+    if (activeCase.pool.length === 0) {
+      setStatusMsg("Rương này hiện đang trống — chưa có vật phẩm để mở.");
+      return;
+    }
     if (!user) {
       navigate(`/login?next=${encodeURIComponent(`/case/${activeCase.id}`)}`);
       return;
@@ -462,33 +511,59 @@ export function GachaPage() {
           </div>
 
           {/* Precision DOM-centered Case-Opening Vault Reel */}
-          <div
-            ref={reelShellRef}
-            className="jv-reel-shell"
-            data-phase={phase}
-            style={{ "--stage-accent": wonItem?.color || activeCase.accent } as React.CSSProperties}
-            aria-label="Dải quay vật phẩm"
-          >
-            <div className="jv-reel-target-slot" aria-hidden="true" />
-            <div ref={pointerRef} className="jv-reel-pointer" aria-hidden="true" />
-            <div ref={reelTrackRef} className="jv-reel-track">
-              {reelItems.map((entry, idx) => (
-                <div
-                  key={`${entry.item_id}-${idx}`}
-                  data-reel-index={idx}
-                  className={`jv-reel-card ${highlightWin && idx === REEL_WIN_INDEX ? "is-winner" : ""}`}
-                  style={{ "--rc": entry.color } as React.CSSProperties}
-                >
-                  <span className="jv-reel-card-tag">{RARITY_LABELS[entry.rarity]}</span>
-                  <img src={getRarityIcon(entry.rarity)} alt="" loading="lazy" />
-                  <span className="jv-reel-card-name" title={entry.name}>
-                    {entry.name}
-                  </span>
-                  <span className="jv-reel-card-val">{formatCoin(entry.value)} Coin</span>
-                </div>
-              ))}
+          {isEmptyPool ? (
+            <div
+              style={{
+                marginTop: 16,
+                padding: "26px 18px",
+                borderRadius: 16,
+                border: "1px dashed hsl(var(--border-strong))",
+                background: "hsl(var(--surface-overlay))",
+                textAlign: "center",
+                display: "grid",
+                gap: 10,
+                justifyItems: "center",
+              }}
+            >
+              <strong style={{ fontSize: "0.98rem" }}>📦 Rương này hiện đang trống (0 vật phẩm)</strong>
+              <span style={{ fontSize: "0.84rem", color: "hsl(var(--text-muted))" }}>
+                Admin đang chuẩn bị và thêm từng vật phẩm vào rương.
+              </span>
+              {user?.role === "admin" && (
+                <Link className="cf-btn-primary" to="/admin" style={{ padding: "7px 14px", fontSize: "0.82rem" }}>
+                  + Vào Quản trị thêm từng món
+                </Link>
+              )}
             </div>
-          </div>
+          ) : (
+            <div
+              ref={reelShellRef}
+              className="jv-reel-shell"
+              data-phase={phase}
+              style={{ "--stage-accent": wonItem?.color || activeCase.accent } as React.CSSProperties}
+              aria-label="Dải quay vật phẩm"
+            >
+              <div className="jv-reel-target-slot" aria-hidden="true" />
+              <div ref={pointerRef} className="jv-reel-pointer" aria-hidden="true" />
+              <div ref={reelTrackRef} className="jv-reel-track">
+                {reelItems.map((entry, idx) => (
+                  <div
+                    key={`${entry.item_id}-${idx}`}
+                    data-reel-index={idx}
+                    className={`jv-reel-card ${highlightWin && idx === REEL_WIN_INDEX ? "is-winner" : ""}`}
+                    style={{ "--rc": entry.color } as React.CSSProperties}
+                  >
+                    <span className="jv-reel-card-tag">{RARITY_LABELS[entry.rarity]}</span>
+                    <img src={getRarityIcon(entry.rarity)} alt="" loading="lazy" />
+                    <span className="jv-reel-card-name" title={entry.name}>
+                      {entry.name}
+                    </span>
+                    <span className="jv-reel-card-val">{formatCoin(entry.value)} Coin</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {statusMsg && (
             <div className="alert alert-error" role="alert" style={{ marginTop: 14 }}>
@@ -539,6 +614,7 @@ export function GachaPage() {
             <button
               type="button"
               className="cf-btn-primary lp-btn-lg"
+              disabled={isEmptyPool}
               onClick={(e) => {
                 if (phase === "opening") {
                   skipRequestedRef.current = true;
@@ -548,14 +624,16 @@ export function GachaPage() {
                 }
               }}
             >
-              {phase === "opening"
-                ? "Bỏ qua hiệu ứng"
-                : `Mở rương (${activeCase.priceFmt} Coin)`}
+              {isEmptyPool
+                ? "Rương đang trống"
+                : phase === "opening"
+                  ? "Bỏ qua hiệu ứng"
+                  : `Mở rương (${activeCase.priceFmt} Coin)`}
             </button>
             <button
               type="button"
               className="cf-btn-ghost"
-              disabled={phase === "opening"}
+              disabled={isEmptyPool || phase === "opening"}
               onClick={() => handleOpen(true)}
             >
               Mở nhanh (Shift+Click)
@@ -567,35 +645,53 @@ export function GachaPage() {
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 14, gap: 8, flexWrap: "wrap" }}>
             <h2 style={{ margin: 0, fontSize: "1.12rem" }}>Vật phẩm trong rương</h2>
             <span style={{ fontFamily: "var(--font-mono)", fontSize: "0.76rem", color: "hsl(var(--text-muted))" }}>
-              {caseStats.rows.length} món · Đồ hiếm {Number(caseStats.rarePct.toFixed(1))}% (1/50) · RTP {caseStats.rtpPct.toFixed(1)}%
+              {isEmptyPool
+                ? "Rương trống (0 món)"
+                : `${caseStats.rows.length} món · Đồ hiếm ${Number(caseStats.rarePct.toFixed(1))}% · RTP ${caseStats.rtpPct.toFixed(1)}%`}
             </span>
           </div>
-          <div style={{ display: "grid", gap: 10 }}>
-            {caseStats.rows.map((item) => (
-              <div
-                key={item.item_id}
-                className="jv-pool-item"
-                style={{ "--rc": item.color } as React.CSSProperties}
-              >
-                <img src={getRarityIcon(item.rarity)} alt="" loading="lazy" />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {item.name}
+          {isEmptyPool ? (
+            <div
+              style={{
+                padding: "28px 16px",
+                borderRadius: 12,
+                background: "hsl(var(--surface-overlay))",
+                border: "1px dashed hsl(var(--border-subtle))",
+                textAlign: "center",
+                color: "hsl(var(--text-muted))",
+                fontSize: "0.88rem",
+              }}
+            >
+              Chưa có vật phẩm nào trong rương này.
+            </div>
+          ) : (
+            <div style={{ display: "grid", gap: 10 }}>
+              {caseStats.rows.map((item) => (
+                <div
+                  key={item.item_id}
+                  className="jv-pool-item"
+                  style={{ "--rc": item.color } as React.CSSProperties}
+                >
+                  <img src={getRarityIcon(item.rarity)} alt="" loading="lazy" />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {item.name}
+                    </div>
+                    <div style={{ fontSize: "0.78rem", color: "hsl(var(--text-muted))" }}>
+                      <span style={{ color: item.color, fontWeight: 700 }}>{RARITY_LABELS[item.rarity]}</span> ·{" "}
+                      {Number(item.realPct.toFixed(2))}%
+                    </div>
+                    <div className="jv-chance-bar" aria-hidden="true">
+                      <span style={{ width: `${Math.min(100, item.realPct * 2)}%` }} />
+                    </div>
                   </div>
-                  <div style={{ fontSize: "0.78rem", color: "hsl(var(--text-muted))" }}>
-                    <span style={{ color: item.color, fontWeight: 700 }}>{RARITY_LABELS[item.rarity]}</span> ·{" "}
-                    {Number(item.realPct.toFixed(2))}%
-                  </div>
-                  <div className="jv-chance-bar" aria-hidden="true">
-                    <span style={{ width: `${Math.min(100, item.realPct * 2)}%` }} />
-                  </div>
+                  <strong style={{ color: "hsl(var(--accent-text))", fontFamily: "var(--font-mono)", fontSize: "0.88rem" }}>
+                    {formatCoin(item.value)} Coin
+                  </strong>
                 </div>
-                <strong style={{ color: "hsl(var(--accent-text))", fontFamily: "var(--font-mono)", fontSize: "0.88rem" }}>
-                  {formatCoin(item.value)} Coin
-                </strong>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </section>
       </div>
 
@@ -616,7 +712,7 @@ export function GachaPage() {
                 </div>
                 <div>
                   <div style={{ fontSize: "0.72rem", fontFamily: "var(--font-mono)", color: c.accent, fontWeight: 700, textTransform: "uppercase" }}>
-                    {c.themeTag} · {c.pool.length} món
+                    {c.themeTag} · {c.pool.length === 0 ? "Rương trống" : `${c.pool.length} món`}
                   </div>
                   <div style={{ fontWeight: 700, fontSize: "1.02rem", marginTop: 2 }}>{c.name}</div>
                 </div>
@@ -624,7 +720,9 @@ export function GachaPage() {
                   <strong style={{ color: "hsl(var(--accent-text))", fontFamily: "var(--font-mono)" }}>
                     {c.priceFmt} Coin
                   </strong>
-                  <span style={{ fontSize: "0.78rem", fontWeight: 700, opacity: 0.8 }}>Mở →</span>
+                  <span style={{ fontSize: "0.78rem", fontWeight: 700, opacity: 0.8 }}>
+                    {c.pool.length === 0 ? "Trống" : "Mở →"}
+                  </span>
                 </div>
               </Link>
             );
