@@ -2338,6 +2338,22 @@ function getPlayerBriefMap(usernames) {
   return map;
 }
 
+export function getPlayerBrief(username) {
+  const clean = String(username || "").trim();
+  if (!clean) {
+    return { username: "", displayName: "", avatarUrl: "", role: "user" };
+  }
+  const map = getPlayerBriefMap([clean]);
+  return (
+    map.get(clean.toLowerCase()) || {
+      username: clean,
+      displayName: clean,
+      avatarUrl: "",
+      role: "user",
+    }
+  );
+}
+
 function getRoomMemberUsernames(roomId) {
   return db
     .prepare("SELECT username FROM chat_room_members WHERE room_id = ? ORDER BY joined_at ASC")

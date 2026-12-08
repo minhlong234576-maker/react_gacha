@@ -39,6 +39,7 @@ import {
   getDrops,
   getMusicRoomDetail,
   getOrCreateDmRoom,
+  getPlayerBrief,
   getPlayerState,
   getPublicProfile,
   hasLocalPlayer,
@@ -96,6 +97,7 @@ import {
   sendServerCommand,
   warmPikaCaches,
 } from "./pikamc.mjs";
+import { attachVoiceWebSocketServer } from "./voiceWs.mjs";
 
 const PORT = Number(process.env.JV_API_PORT || 8787);
 const HOST = "127.0.0.1";
@@ -1228,6 +1230,17 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { rooms: listChatRoomsForUser(viewer) });
     }
 
+    if (req.method === "GET" && p === "/api/chat/voice/rooms") {
+      const viewer = requireSessionUser(req);
+      const accessibleIds = listChatRoomsForUser(viewer).map((r) => r.id);
+      return sendJson(
+        res,
+        200,
+        { rooms: voiceHub.getPresenceForRooms(accessibleIds) },
+        { "Cache-Control": "private, no-store" },
+      );
+    }
+
     if (req.method === "POST" && p === "/api/chat/rooms/dm") {
       const username = requireSessionUser(req);
       const body = await readJsonBody(req);
@@ -2107,6 +2120,15 @@ const server = http.createServer(async (req, res) => {
       error: { code: "INTERNAL_ERROR", message: err?.message || "Lỗi máy chủ." },
     });
   }
+});
+
+const voiceHub = attachVoiceWebSocketServer(server, {
+  getSessionUsername,
+  assertChatRoomAccess,
+  getPlayerBrief,
+  onPresenceChange(roomId, recipients, participants) {
+    broadcastChatEvent("voice_presence", { roomId, participants }, recipients);
+  },
 });
 
 server.listen(PORT, HOST, () => {

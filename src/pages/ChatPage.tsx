@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { VoiceChatBar } from "../components/VoiceChatBar";
 import { useApp } from "../context/AppContext";
+import type { VoicePeer } from "../utils/voiceClient";
 
 interface ChatMember {
   username: string;
@@ -340,6 +342,7 @@ export function ChatPage() {
 
   // Emotes state
   const [emotes, setEmotes] = useState<ChatEmote[]>([]);
+  const [voicePresenceByRoom, setVoicePresenceByRoom] = useState<Record<string, VoicePeer[]>>({});
   const [emotePickerOpen, setEmotePickerOpen] = useState(false);
   const [emoteSearch, setEmoteSearch] = useState("");
   const [emoteFile, setEmoteFile] = useState<File | null>(null);
@@ -486,17 +489,32 @@ export function ChatPage() {
     }
   }, []);
 
+  const fetchVoicePresence = useCallback(async () => {
+    try {
+      const res = await fetch("/api/chat/voice/rooms", { credentials: "include" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.rooms && typeof data.rooms === "object") {
+        setVoicePresenceByRoom(data.rooms as Record<string, VoicePeer[]>);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
   useEffect(() => {
     if (!user) {
       setRooms([]);
       setEmotes([]);
       setMessages([]);
+      setVoicePresenceByRoom({});
       roomMessagesCacheRef.current.clear();
       return;
     }
     fetchRooms();
     fetchEmotes();
-  }, [fetchRooms, fetchEmotes, user]);
+    fetchVoicePresence();
+  }, [fetchEmotes, fetchRooms, fetchVoicePresence, user]);
 
   // Handle ?dm=<username> or ?room=<roomId> from Profile or deep links
   useEffect(() => {
@@ -604,6 +622,22 @@ export function ChatPage() {
         }
       } catch {
         fetchEmotes();
+      }
+    });
+    es.addEventListener("voice_presence", (evt) => {
+      try {
+        const data = JSON.parse((evt as MessageEvent).data || "{}");
+        const targetRoomId = String(data.roomId || "");
+        if (!targetRoomId) return;
+        const participants = Array.isArray(data.participants) ? (data.participants as VoicePeer[]) : [];
+        setVoicePresenceByRoom((prev) => {
+          const next = { ...prev };
+          if (participants.length > 0) next[targetRoomId] = participants;
+          else delete next[targetRoomId];
+          return next;
+        });
+      } catch {
+        /* ignore */
       }
     });
     es.onerror = () => {
@@ -1202,6 +1236,7 @@ export function ChatPage() {
 
   const renderRoomItem = (room: ChatRoom) => {
     const isActive = room.id === (activeRoom?.id || activeRoomId);
+    const voiceCount = (voicePresenceByRoom[room.id] || []).length;
     const avatarSrc =
       room.type === "dm" && room.peer
         ? room.peer.avatarUrl || mcHead(room.peer.username, 64)
@@ -1231,6 +1266,11 @@ export function ChatPage() {
         <span className="chat-room-meta">
           <span className="chat-room-name-row">
             <span className="chat-room-name">{room.name}</span>
+            {voiceCount > 0 && (
+              <span className="chat-room-voice-pill" title={`${voiceCount} người đang Voice Chat`}>
+                🎙️ {voiceCount}
+              </span>
+            )}
             {room.lastMessage && (
               <span className="chat-room-time">
                 {formatTimeVi(room.lastMessage.createdAt).split(" ")[0]}
@@ -1467,6 +1507,12 @@ export function ChatPage() {
               </span>
             </div>
           </header>
+
+          <VoiceChatBar
+            roomId={activeRoom?.id || activeRoomId}
+            roomName={activeRoom?.name || "Chat Chung JellyVale"}
+            roomPresence={voicePresenceByRoom[activeRoom?.id || activeRoomId] || []}
+          />
 
           {/* MESSAGES LIST */}
           <div className="chat-messages-scroll" ref={messagesScrollRef}>
